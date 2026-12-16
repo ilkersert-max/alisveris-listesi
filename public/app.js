@@ -440,6 +440,32 @@ function filteredItems() {
   return items;
 }
 
+function renderReceipt(scopeItems) {
+  const el = $('#listReceipt');
+  if (!el) return;
+  if (!scopeItems.length) {
+    el.hidden = true;
+    el.innerHTML = '';
+    return;
+  }
+  const bought = scopeItems.filter((i) => i.status === 'bought');
+  const priced = bought.filter((i) => i.priceCents !== null && i.priceCents !== undefined);
+  const total = priced.reduce((s, i) => s + i.priceCents, 0);
+  const unpriced = bought.length - priced.length;
+  const activeCount = scopeItems.length - bought.length;
+  const scopeName = ui.marketId === 'all' ? 'Genel liste' : marketById(ui.marketId)?.name || 'Market';
+  const label = bought.length === 0 ? 'Fiş henüz boş' : unpriced > 0 ? 'Kabaca toplam' : 'Net toplam';
+  el.hidden = false;
+  el.innerHTML = `
+    <div class="receipt-head"><span>FİŞ</span><span>${esc(scopeName)}</span></div>
+    <div class="receipt-row"><span>Alınan ürün</span><strong>${bought.length}</strong></div>
+    <div class="receipt-row"><span>Bekleyen ürün</span><strong>${activeCount}</strong></div>
+    ${unpriced ? `<div class="receipt-row"><span>Fiyatsız ürün</span><strong>${unpriced}</strong></div>` : ''}
+    <div class="receipt-total"><span>${esc(label)}</span><span class="amt">${priced.length ? fmtMoney(total) : '—'}</span></div>
+    ${unpriced ? `<p class="receipt-note">${unpriced} ürünün fiyatı yok; toplam eksik olabilir.</p>` : ''}
+    ${bought.length === 0 ? '<p class="receipt-note">Ürünler alındıkça fiş toplamı burada belirir.</p>' : ''}`;
+}
+
 function renderItems() {
   if (!state) return;
   const market = ui.marketId !== 'all' ? marketById(ui.marketId) : null;
@@ -448,6 +474,21 @@ function renderItems() {
     ? 'Bu market için alışveriş listesi'
     : 'Ailenin ortak alışveriş listesi';
   $('#clearMarketFilter').hidden = !market;
+
+  // Kapsam durumu (genel veya seçili market): ürünler silinene kadar görünür kalır
+  const scopeItems = state.items.filter((i) => ui.marketId === 'all' || i.marketId === ui.marketId);
+  const statusTag = $('#listStatusTag');
+  if (statusTag) {
+    if (!scopeItems.length) {
+      statusTag.hidden = true;
+    } else {
+      const done = scopeItems.every((i) => i.status === 'bought');
+      statusTag.hidden = false;
+      statusTag.textContent = done ? 'Tamamlandı' : 'Aktif';
+      statusTag.classList.toggle('is-done', done);
+    }
+  }
+
   $$('.chip[data-filter]').forEach((c) => c.classList.toggle('active', c.dataset.filter === ui.filter));
 
   const items = filteredItems();
@@ -467,6 +508,7 @@ function renderItems() {
   }
   if (!items.length && ui.filter === 'all') html = '<div class="empty-state">Liste boş. İlk ürünü ekleyin!</div>';
   $('#itemsContainer').innerHTML = html;
+  renderReceipt(scopeItems);
 }
 
 function renderMarkets() {
@@ -480,9 +522,17 @@ function renderMarkets() {
     const todayTotal = state.items
       .filter((i) => i.marketId === m.id && i.status === 'bought' && new Date(i.boughtAt).toDateString() === todayStr)
       .reduce((sum, i) => sum + (i.priceCents || 0), 0);
+    const marketItems = state.items.filter((i) => i.marketId === m.id);
+    const isDone = marketItems.length > 0 && activeCount === 0;
+    const statusTag = isDone
+      ? '<span class="tag market-done">Tamamlandı</span>'
+      : marketItems.length
+        ? '<span class="tag market-active">Aktif</span>'
+        : '<span class="tag">Boş</span>';
     return `
-      <article class="market-card" style="--mcolor:${esc(m.color)}">
+      <article class="market-card ${isDone ? 'is-done' : ''}" style="--mcolor:${esc(m.color)}">
         <h3>${esc(m.name)}</h3>
+        <p>${statusTag}</p>
         <div class="market-stats">
           <div><span class="num">${activeCount}</span><span class="lbl">bekleyen</span></div>
           <div><span class="num">${fmtMoney(todayTotal)}</span><span class="lbl">bugün</span></div>
@@ -572,6 +622,7 @@ function renderHistory() {
         </article>`).join('')
     : '<div class="empty-state">Henüz alınan ürün kaydı yok.</div>';
 
+  renderMonthly();
   renderPriceComparisons();
 }
 
@@ -579,6 +630,56 @@ function renderPriceComparisons() {
   if (!state) return;
   const groups = comparisonGroups({ query: ui.priceQuery });
   $('#priceComparisons').innerHTML = comparisonHTML(groups);
+}
+
+function renderMonthly() {
+  if (!state) return;
+  const wrap = $('#monthlyTotals');
+  if (!wrap) return;
+  const monthly = state.monthly || {};
+  const keys = Object.keys(monthly).sort().reverse();
+  if (!keys.length) {
+    wrap.innerHTML = '<p class="muted">Henüz aylık kayıt yok. Ürün alınca aylık toplam burada birikir.</p>';
+    return;
+  }
+  const now = new Date();
+  const nowKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  wrap.innerHTML = keys
+    .map((key, idx) => {
+      const m = monthly[key] || {};
+      const total = m.totalCents || 0;
+      const priced = m.pricedCount || 0;
+      const unpriced = m.unpricedCount || 0;
+      const d = new Date(`${key}-02T12:00:00`);
+      const monthName = Number.isNaN(d.getTime())
+        ? key
+        : d.toLocaleDateString('tr-TR', { month: 'long', year: 'numeric' });
+      const label = priced === 0 ? 'Fiyat girilmedi' : unpriced > 0 ? 'Kabaca toplam' : 'Net toplam';
+      const prev = idx + 1 < keys.length ? monthly[keys[idx + 1]] : null;
+      let diffHTML = '';
+      if (prev && prev.totalCents > 0 && total > 0) {
+        const pct = ((total - prev.totalCents) / prev.totalCents) * 100;
+        const sign = pct > 0 ? '+' : '';
+        const cls = pct > 0 ? 'up' : pct < 0 ? 'down' : '';
+        diffHTML = `<span class="month-diff ${cls}">önceki kayda göre ${sign}${pct.toFixed(1).replace('.', ',')}%</span>`;
+      }
+      const byEntries = Object.entries(m.byMarket || {}).sort((a, b) => b[1] - a[1]);
+      return `
+        <article class="month-card ${key === nowKey ? 'current' : ''}">
+          <div class="month-top">
+            <h4>${esc(monthName)} ${key === nowKey ? '<span class="tag cheapest">Bu ay</span>' : ''}</h4>
+            <div class="month-amount">${priced ? fmtMoney(total) : '—'}</div>
+          </div>
+          <div class="month-meta">
+            <span class="tag">${esc(label)}</span>
+            <span>${priced} fiyatlı alım</span>
+            ${unpriced ? `<span>${unpriced} fiyatsız</span>` : ''}
+            ${diffHTML}
+          </div>
+          ${byEntries.length ? `<div class="month-markets">${byEntries.map(([name, cents]) => `<span class="tag">${esc(name)} · ${fmtMoney(cents)}</span>`).join('')}</div>` : ''}
+        </article>`;
+    })
+    .join('');
 }
 
 function renderSettings() {

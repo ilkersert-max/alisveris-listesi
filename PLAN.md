@@ -171,3 +171,57 @@ Küçük Node sunucusu (tek süreç, Docker veya doğrudan node)
 
 1. Bu planın ve **silme süresinin (varsayılan 7 gün)** onayı — süre ayardan her zaman değiştirilebilir.
 2. GitHub kullanıcı adı / depo adı (öneri: `alisveris-listesi`) — küçük sunucunun ilk kurulum yeri (ev bilgisayarı/NAS/VPS) kararı Faz 1 sonunda birlikte netleştirilir; şimdilik engel değildir.
+
+## 11. Çoklu Liste Planı (sonraki iş — plan aşamasında)
+
+> Tarih: 16.12.2026 · Durum: **Plan hazır, kodlama onayı ve aşağıdaki kararlar bekleniyor.** Bu iş, liste durumu/fiş/aylık toplamlar işi bittikten sonra uygulanacak.
+
+### Amaç
+
+Tek aktif alışveriş listesinin yanında, farklı isimlerde ek listeler tutabilmek. Örn. günlük "Haftalık Alışveriş" aktifken, misafir hazırlığı için ayrı bir **"Davet"** listesi oluşturulur; ihtiyaç olunca aktif liste değiştirilir.
+
+### Model
+
+```
+lists: [ { id, name, createdBy, createdAt, sort } ]
+family.activeListId  → şu an üzerinde çalışılan (ortak görünen) liste
+items.listId         → ürünün ait olduğu liste (yeni ürün: aktif listedeki id)
+```
+
+- **Tek aktif liste:** Aile, aynı anda tek listeyi "aktif" işaretler; herkes aynı aktif listeyi görür (değişiklik SSE ile anında yansır).
+- Diğer listeler pasif/bekleyen olarak saklanır; silinene kadar durur. Her listenin kendi **Aktif/Tamamlandı** durumu, fiş toplamı ve market kırılımı olur (mevcut kapsam mantığı `listId + marketId` olur).
+- **Sık Alınanlar (`frequent.json`) liste bağımsız kalır:** çipe dokununca ürün, o an aktif listedeki market şablonuyla eklenir. Böylece "Ekmek/Süt/Kahve" her listede kullanılabilir.
+- **Fiyat karşılaştırma ve aylık toplamlar liste bağımsız kalır:** fiyat geçmişi ürün+market bazlıdır, aylık harcama tüm listelerin toplamıdır (istenirse aylık kartta liste kırılımı ayrıca eklenebilir).
+- **Marketler (`markets`) liste bağımsız kalır:** her liste aynı marketleri kullanır; genel/market görünümü aktif liste içinde filtrelenir.
+- **Geçiş (migration):** Eski `data.json`'da `lists` yoksa açılışta tek varsayılan liste ("Haftalık Alışveriş") oluşturulur ve mevcut ürünlerin tamamı ona atanır; `activeListId` ona işaret eder. Kullanıcı verisi kaybolmaz.
+
+### Uç noktalar (taslak)
+
+| İşlem | Uç | Not |
+|---|---|---|
+| Liste oluştur | `POST /api/lists {name}` | Örn. "Davet" |
+| Aktif listeyi değiştir | `POST /api/lists/:id/activate` | Ortak durum; herkesin ekranı güncellenir |
+| Liste adı değiştir | `PATCH /api/lists/:id {name}` | |
+| Liste sil | `DELETE /api/lists/:id` | Aktif liste silinemez (önce başka liste aktif yapılır); liste silinince ürünleri de silinir, fiyat/aylık kayıtlar kalır |
+
+### Arayüz (taslak)
+
+- Liste ekranı başlığının altında **liste seçici şeridi:** liste çipleri (ad + durum noktası: Aktif/Tamamlandı) ve sonda "+ Yeni Liste" çipli düğmesi. Seçili çip = aktif liste.
+- "Yeni Liste" → isim soran küçük pencere (örn. Davet). Liste çiplerinde uzun basınca/menüden: **Aktif Yap**, **Yeniden Adlandır**, **Sil** (silmede onay + "içindeki ürünler de silinir" uyarısı).
+- Başlık artık aktif listenin adı olur ("Davet" gibi); alt başlık kapsamı (genel/market) gösterir. Fiş toplamı ve durum rozeti aktif listeye göre hesaplanır.
+- Masaüstünde seçici, sol paneldeki ekleme panelinin üstünde; telefonda başlığın altında yatay kaydırılabilir şerit.
+
+### Karar bekleyen sorular
+
+1. Aktif listeyi değiştirmeyi herkes yapabilsin mi, yoksa yalnızca kurucu mu? *Öneri: herkes (aile içi güven).*
+2. Liste oluşturmayı herkes yapabilsin mi, silmeyi yalnızca kurucu mu? *Öneri: oluşturma herkese, silme yalnızca kurucuya.*
+3. Yeni liste oluşturulunca otomatik aktif olsun mu? *Öneri: evet (kullanıcı tam da o listeye ürün eklemek için oluşturur).*
+4. Aylık kartta liste kırılımı da gösterilsin mi (Haftalık Alışveriş ₺X · Davet ₺Y)? *Öneri: evet, market kırılımının yanında küçük satırlar.*
+
+### Tahmini iş
+
+| İş | Tahmin |
+|---|---|
+| Veri modeli + geçiş + uçlar + testler | 0,5–1 gün |
+| Liste seçici arayüzü + mevcut görünümlerin aktif listeye bağlanması | 1 gün |
+| Ekran görüntüleriyle doğrulama (mobil/masaüstü) | 0,5 gün |

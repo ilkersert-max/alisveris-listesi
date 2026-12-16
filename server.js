@@ -48,6 +48,7 @@ function freshState() {
     markets: [],
     items: [],
     prices: {},
+    monthly: {},
     settings: { boughtRetentionDays: 7 },
     _secret: crypto.randomBytes(32).toString('hex'),
   };
@@ -61,6 +62,15 @@ function normalizeLoaded(raw) {
   s.items = Array.isArray(raw.items) ? raw.items : [];
   s.prices = raw.prices && typeof raw.prices === 'object' ? raw.prices : {};
   s.settings = { boughtRetentionDays: 7, ...(raw.settings || {}) };
+  if (raw.monthly && typeof raw.monthly === 'object' && !Array.isArray(raw.monthly)) {
+    s.monthly = raw.monthly;
+  } else {
+    // Eski dosyadan geçiş: hâlâ listede olan alınmış ürünlerden aylık kayıt türetilir
+    s.monthly = {};
+    for (const item of s.items) {
+      if (item.status === 'bought') applyMonthlyBuy(s, item);
+    }
+  }
   if (!s._secret) s._secret = base._secret;
   return s;
 }
@@ -292,6 +302,7 @@ function sanitizeState(current) {
     markets: state.markets,
     items: state.items,
     frequent: sortFrequent(frequentState.items),
+    monthly: state.monthly || {},
     prices: Object.values(state.prices),
     settings: state.settings,
     currentMemberId: current ? current.id : null,
@@ -358,6 +369,63 @@ function purgeExpired(target, now = new Date(), force = false) {
     return t >= cutoff;
   });
   return before - target.items.length;
+}
+
+// ---------- Aylık toplamlar (ürün silinse de kalır; düzeltmelerde güncellenir) ----------
+
+function monthKeyOf(iso) {
+  const d = new Date(iso || '');
+  if (Number.isNaN(d.getTime())) return null;
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function monthlyMarketName(target, item) {
+  const market = (target.markets || []).find((m) => m.id === item.marketId) || null;
+  return market ? market.name : 'Genel';
+}
+
+function monthlyBucket(target, item, create) {
+  const key = monthKeyOf(item.boughtAt);
+  if (!key) return null;
+  if (!target.monthly || typeof target.monthly !== 'object') target.monthly = {};
+  if (!target.monthly[key]) {
+    if (!create) return null;
+    target.monthly[key] = { totalCents: 0, pricedCount: 0, unpricedCount: 0, byMarket: {} };
+  }
+  return { key, bucket: target.monthly[key] };
+}
+
+function monthlyContrib(target, item, priceCents, delta) {
+  const found = monthlyBucket(target, item, delta > 0);
+  if (!found) return;
+  const { key, bucket } = found;
+  bucket.byMarket = bucket.byMarket || {};
+  if (priceCents === null || priceCents === undefined) {
+    bucket.unpricedCount = Math.max(0, (bucket.unpricedCount || 0) + delta);
+  } else {
+    bucket.totalCents = Math.max(0, (bucket.totalCents || 0) + priceCents * delta);
+    bucket.pricedCount = Math.max(0, (bucket.pricedCount || 0) + delta);
+    const name = monthlyMarketName(target, item);
+    const next = (bucket.byMarket[name] || 0) + priceCents * delta;
+    if (next > 0) bucket.byMarket[name] = next;
+    else delete bucket.byMarket[name];
+  }
+  if (!bucket.totalCents && !bucket.pricedCount && !bucket.unpricedCount) delete target.monthly[key];
+}
+
+function applyMonthlyBuy(target, item) {
+  monthlyContrib(target, item, item.priceCents ?? null, 1);
+}
+
+function reverseMonthlyBuy(target, item) {
+  monthlyContrib(target, item, item.priceCents ?? null, -1);
+}
+
+function adjustMonthlyPrice(target, item, oldPriceCents) {
+  const newPrice = item.priceCents ?? null;
+  if (oldPriceCents === newPrice) return;
+  monthlyContrib(target, item, oldPriceCents ?? null, -1);
+  monthlyContrib(target, item, newPrice, 1);
 }
 
 function maybePurgeAndBroadcast() {
@@ -817,6 +885,7 @@ async function handleApi(req, res, url) {
       item.boughtBy = me.id;
       item.boughtAt = nowISO();
       recordPrice(state, item);
+      applyMonthlyBuy(state, item);
       commit();
       return sendJson(res, 200, { item });
     }
@@ -824,6 +893,7 @@ async function handleApi(req, res, url) {
     if (method === 'POST' && action === 'unbuy') {
       if (item.status !== 'bought') throw new HttpError(409, 'Bu ürün alınmış olarak işaretli değil.');
       await readBody(req).catch(() => ({}));
+      reverseMonthlyBuy(state, item);
       item.status = 'active';
       item.boughtBy = null;
       item.boughtAt = null;
@@ -836,9 +906,11 @@ async function handleApi(req, res, url) {
     if (method === 'POST' && action === 'price') {
       if (item.status !== 'bought') throw new HttpError(409, 'Fiyat yalnızca alınmış ürünler için girilebilir.');
       const body = await readBody(req);
+      const oldPriceCents = item.priceCents ?? null;
       item.priceCents = cleanPriceCents(body.priceCents);
       removePriceEntry(state, item.id);
       recordPrice(state, item);
+      adjustMonthlyPrice(state, item, oldPriceCents);
       commit();
       return sendJson(res, 200, { item });
     }
@@ -1014,6 +1086,10 @@ module.exports = {
   purgeExpired,
   recordPrice,
   removePriceEntry,
+  applyMonthlyBuy,
+  reverseMonthlyBuy,
+  adjustMonthlyPrice,
+  monthKeyOf,
   priceKeyFor,
   hashPin,
   verifyPin,

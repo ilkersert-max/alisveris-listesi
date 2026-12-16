@@ -1210,6 +1210,7 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   #view-list .more-grid .grow { grid-column: 1 / -1; }
   #view-list .filters { grid-column: 1; align-self: start; }
   #view-list #itemsContainer { grid-column: 2; grid-row: 3 / 5; min-width: 0; }
+  #view-list #listReceipt { grid-column: 2; }
   #view-list #itemsContainer .group-title:first-child { margin-top: 0; }
 
   .modal-overlay { align-items: center; padding: 1rem; }
@@ -1222,4 +1223,118 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+
+/* ---------- Liste durumu, fiş toplamı, aylık toplamlar ---------- */
+
+.head-actions { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; justify-content: flex-end; }
+
+.status-tag {
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  font-weight: 800;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  padding: .45rem .75rem;
+  border-radius: 999px;
+  border: 1.5px solid var(--leaf);
+  background: var(--leaf);
+  color: #fff;
+  white-space: nowrap;
+}
+.status-tag.is-done {
+  background: var(--surface-2);
+  color: var(--muted);
+  border-style: dashed;
+  border-color: var(--muted);
+}
+
+.receipt {
+  margin-top: 1.3rem;
+  background: var(--surface);
+  border-top: 2px solid var(--ink);
+  padding: 1rem 1.1rem 1.45rem;
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), 90% 100%, 80% calc(100% - 7px), 70% 100%, 60% calc(100% - 7px), 50% 100%, 40% calc(100% - 7px), 30% 100%, 20% calc(100% - 7px), 10% 100%, 0 calc(100% - 7px));
+}
+.receipt-head {
+  display: flex;
+  justify-content: space-between;
+  gap: .8rem;
+  font-family: var(--font-mono);
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+  border-bottom: 1.5px dashed var(--line);
+  padding-bottom: .55rem;
+  margin-bottom: .55rem;
+}
+.receipt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: .8rem;
+  padding: .28rem 0;
+  color: var(--ink-2);
+}
+.receipt-row strong { color: var(--ink); font-variant-numeric: tabular-nums; }
+.receipt-total {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: .8rem;
+  flex-wrap: wrap;
+  border-top: 2px dashed var(--ink);
+  margin-top: .6rem;
+  padding-top: .65rem;
+  font-weight: 900;
+  text-transform: uppercase;
+  letter-spacing: .03em;
+}
+.receipt-total .amt {
+  font-family: var(--font-mono);
+  font-size: clamp(1.4rem, 5vw, 1.9rem);
+  font-weight: 900;
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+.receipt-note { color: var(--muted); font-size: .85rem; margin-top: .5rem; }
+
+.market-card.is-done { opacity: .62; }
+.tag.market-done { background: var(--surface-2); color: var(--muted); border: 1.5px dashed var(--muted); }
+.tag.market-active { background: var(--leaf); color: #fff; }
+
+.month-card {
+  background: var(--surface);
+  border: 1.5px solid var(--ink);
+  border-radius: 18px;
+  padding: 1rem 1.1rem;
+  margin-bottom: .8rem;
+}
+.month-card.current { box-shadow: 6px 6px 0 var(--accent); }
+.month-top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; flex-wrap: wrap; }
+.month-top h4 { font-size: 1.25rem; font-weight: 900; text-transform: capitalize; margin: 0; }
+.month-amount {
+  font-family: var(--font-mono);
+  font-size: 1.5rem;
+  font-weight: 900;
+  color: var(--accent-ink);
+  font-variant-numeric: tabular-nums;
+}
+.month-meta {
+  display: flex;
+  gap: .6rem;
+  align-items: center;
+  flex-wrap: wrap;
+  color: var(--muted);
+  font-size: .88rem;
+  margin: .45rem 0 .7rem;
+}
+.month-diff { font-family: var(--font-mono); font-weight: 700; }
+.month-diff.up { color: var(--accent-ink); }
+.month-diff.down { color: var(--leaf); }
+.month-markets {
+  display: flex;
+  gap: .4rem;
+  flex-wrap: wrap;
+  border-top: 1px dashed var(--line);
+  padding-top: .7rem;
 }

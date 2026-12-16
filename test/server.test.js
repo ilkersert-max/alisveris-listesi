@@ -21,6 +21,10 @@ const {
   hashPin,
   verifyPin,
   sortFrequent,
+  applyMonthlyBuy,
+  reverseMonthlyBuy,
+  adjustMonthlyPrice,
+  monthKeyOf,
 } = require('../server.js');
 
 // ---------- Birim testler ----------
@@ -94,6 +98,34 @@ test('sortFrequent: ekleme sırası korunur; hiç kullanılmayan kayıt geriye d
     { id: 'c', useCount: 0, sort: 1, createdAt: '2026-01-02T00:00:00Z' },
   ]);
   assert.deepEqual(sorted.map((e) => e.id), ['b', 'c', 'a']);
+});
+
+test('aylık kayıt: alım işlenir, fiyat düzeltme/geri alma düzeltir, boşalınca kova silinir', () => {
+  const s = freshState();
+  s.markets = [{ id: 'bim', name: 'BİM' }];
+  const item = { id: 'i1', marketId: 'bim', priceCents: 4290, boughtAt: '2026-12-10T10:00:00' };
+
+  applyMonthlyBuy(s, item);
+  assert.equal(s.monthly['2026-12'].totalCents, 4290);
+  assert.equal(s.monthly['2026-12'].pricedCount, 1);
+  assert.equal(s.monthly['2026-12'].byMarket['BİM'], 4290);
+
+  // Fiyatı kaldır: toplam sıfırlanır, fiyatsız sayacı artar
+  item.priceCents = null;
+  adjustMonthlyPrice(s, item, 4290);
+  assert.equal(s.monthly['2026-12'].totalCents, 0);
+  assert.equal(s.monthly['2026-12'].pricedCount, 0);
+  assert.equal(s.monthly['2026-12'].unpricedCount, 1);
+
+  // Fiyat ekle
+  item.priceCents = 5000;
+  adjustMonthlyPrice(s, item, null);
+  assert.equal(s.monthly['2026-12'].totalCents, 5000);
+  assert.equal(s.monthly['2026-12'].unpricedCount, 0);
+
+  reverseMonthlyBuy(s, item);
+  assert.deepEqual(s.monthly, {});
+  assert.equal(monthKeyOf('bozuk'), null);
 });
 
 // ---------- Entegrasyon testleri (gerçek sunucu) ----------
@@ -205,6 +237,46 @@ test('davet koduyla ikinci üye katılır, yanlış kod reddedilir', async () =>
 
   const dup = await req('/api/join', { method: 'POST', body: { inviteCode: inviteCode, name: 'baba' } });
   assert.equal(dup.status, 409);
+});
+
+test('aylık toplamlar: fiyatlı/fiyatsız alım, fiyat düzeltme ve geri alma kaydı günceller', async () => {
+  const st0 = await req('/api/state', { cookie: ownerCookie });
+  const bimLocal = st0.json.markets.find((m) => m.name === 'BİM').id;
+  const migLocal = st0.json.markets.find((m) => m.name === 'Migros').id;
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  const bucketOf = (stateJson) => stateJson.monthly[monthKey];
+
+  const tea = await req('/api/items', { method: 'POST', cookie: ownerCookie, body: { name: 'Çay', marketId: bimLocal } });
+  assert.equal(tea.status, 201);
+  await req(`/api/items/${tea.json.item.id}/buy`, { method: 'POST', cookie: ownerCookie, body: { priceCents: 10000 } });
+
+  const sugar = await req('/api/items', { method: 'POST', cookie: ownerCookie, body: { name: 'Şeker', marketId: migLocal } });
+  await req(`/api/items/${sugar.json.item.id}/buy`, { method: 'POST', cookie: ownerCookie, body: {} });
+
+  let st = await req('/api/state', { cookie: ownerCookie });
+  let bucket = bucketOf(st.json);
+  assert.equal(bucket.totalCents, 10000);
+  assert.equal(bucket.pricedCount, 1);
+  assert.equal(bucket.unpricedCount, 1);
+  assert.deepEqual(bucket.byMarket, { 'BİM': 10000 });
+
+  // Fiyat düzeltme: fiyatsız -> fiyatlı
+  await req(`/api/items/${sugar.json.item.id}/price`, { method: 'POST', cookie: ownerCookie, body: { priceCents: 2500 } });
+  st = await req('/api/state', { cookie: ownerCookie });
+  bucket = bucketOf(st.json);
+  assert.equal(bucket.totalCents, 12500);
+  assert.equal(bucket.pricedCount, 2);
+  assert.equal(bucket.unpricedCount, 0);
+  assert.equal(bucket.byMarket['Migros'], 2500);
+
+  // Geri alma aylık kaydı da düzeltir
+  await req(`/api/items/${sugar.json.item.id}/unbuy`, { method: 'POST', cookie: ownerCookie, body: {} });
+  st = await req('/api/state', { cookie: ownerCookie });
+  bucket = bucketOf(st.json);
+  assert.equal(bucket.totalCents, 10000);
+  assert.equal(bucket.pricedCount, 1);
+  assert.equal(bucket.byMarket['Migros'], undefined);
 });
 
 test('market + ürün ekleme, iki markette aynı ürün, fiyatlı alma ve karşılaştırma kaydı', async () => {
@@ -389,4 +461,8 @@ test('elle temizlik alınanları siler ama fiyat özetlerini korur', async () =>
   assert.ok(st.json.prices.filter((p) => p.productKey === 'süt').length >= 2, 'fiyat özetleri korunmalı');
   // Bekleyen ürün (Ekmek) temizlikten etkilenmez
   assert.ok(st.json.items.some((i) => i.name === 'Ekmek' && i.status === 'active'));
+  // Aylık kayıt, ürünler temizlense de kalır
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  assert.ok(st.json.monthly[monthKey] && st.json.monthly[monthKey].totalCents > 0, 'aylık toplam temizlikten sonra da durmalı');
 });

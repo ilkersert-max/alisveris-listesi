@@ -147,7 +147,10 @@
             <h2 id="listTitle">Genel Liste</h2>
             <p class="muted" id="listSubtitle"></p>
           </div>
-          <button type="button" class="btn small-btn" id="clearMarketFilter" hidden>Genel listeye dön</button>
+          <div class="head-actions">
+            <span id="listStatusTag" class="status-tag" hidden>Aktif</span>
+            <button type="button" class="btn small-btn" id="clearMarketFilter" hidden>Genel listeye dön</button>
+          </div>
         </div>
 
         <section class="frequent-card" aria-label="Sık alınanlar">
@@ -201,6 +204,7 @@
         </div>
 
         <div id="itemsContainer"></div>
+        <div id="listReceipt" class="receipt" aria-label="Fiş toplamı" hidden></div>
       </section>
 
       <!-- MARKETLER -->
@@ -230,6 +234,10 @@
             <div id="memberTotals"></div>
           </div>
         </div>
+
+        <h3 class="section-title">Aylık Toplamlar</h3>
+        <p class="muted small">Alınan ürünler listeden silinse de aylık kayıtlar kalır. Fiyat düzeltme ve geri alma aylık kaydı da düzeltir.</p>
+        <div id="monthlyTotals"></div>
 
         <h3 class="section-title">Son alınanlar</h3>
         <div id="historyItems"></div>
