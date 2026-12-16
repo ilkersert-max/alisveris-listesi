@@ -1338,3 +1338,94 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   border-top: 1px dashed var(--line);
   padding-top: .7rem;
 }
+.month-break-label {
+  font-family: var(--font-mono);
+  font-size: .68rem;
+  font-weight: 700;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  align-self: center;
+}
+
+/* ---------- Çoklu liste seçici ---------- */
+
+.list-switcher {
+  display: flex;
+  align-items: center;
+  gap: .55rem;
+  margin: 0 0 1.1rem;
+  padding: .55rem;
+  border: 1.5px solid var(--line);
+  border-radius: 18px;
+  background: rgba(255, 253, 244, .65);
+}
+.list-chips {
+  display: flex;
+  gap: .5rem;
+  overflow-x: auto;
+  flex: 1;
+  min-width: 0;
+  padding: .15rem;
+  scrollbar-width: none;
+}
+.list-chips::-webkit-scrollbar { display: none; }
+.list-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: stretch;
+  border: 1.5px solid rgba(23, 63, 44, .4);
+  border-radius: 999px;
+  background: var(--surface);
+  overflow: hidden;
+  transition: transform .14s var(--ease), box-shadow .14s var(--ease);
+}
+.list-chip:hover { transform: translateY(-1px); }
+.list-chip.selected { border-color: var(--ink); background: var(--yellow); box-shadow: 2px 2px 0 var(--ink); }
+.list-chip-main {
+  display: inline-flex;
+  align-items: center;
+  gap: .45rem;
+  min-height: 46px;
+  padding: .45rem .35rem .45rem .85rem;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-weight: 850;
+  font-size: .95rem;
+  white-space: nowrap;
+}
+.list-chip-main:active { transform: scale(.97); }
+.list-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--leaf); flex: none; }
+.list-dot.done { background: var(--muted); }
+.list-dot.empty { background: transparent; border: 2px solid var(--muted); }
+.list-chip-menu {
+  width: 38px;
+  flex: none;
+  border: none;
+  border-left: 1.5px dashed rgba(23, 63, 44, .35);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-weight: 900;
+  letter-spacing: .05em;
+}
+.list-chip-menu:hover { color: var(--ink); background: rgba(23, 63, 44, .07); }
+.list-new-btn {
+  flex: none;
+  min-height: 46px;
+  padding: .45rem .9rem;
+  border-radius: 999px;
+  border: 1.5px dashed var(--accent-ink);
+  color: var(--accent-ink);
+  background: transparent;
+  font-weight: 850;
+  cursor: pointer;
+  transition: transform .14s var(--ease), background .14s;
+}
+.list-new-btn:hover { background: var(--accent-soft); }
+.list-new-btn:active { transform: scale(.96); }
+
+/* Masaüstü liste ızgarasında seçici tam genişlikte, ürünler bir satır aşağıda başlar */
+#view-list .list-switcher { grid-column: 1 / -1; }
+#view-list #itemsContainer { grid-row: 4 / 6; }

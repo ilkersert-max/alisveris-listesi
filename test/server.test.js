@@ -103,12 +103,14 @@ test('sortFrequent: ekleme sırası korunur; hiç kullanılmayan kayıt geriye d
 test('aylık kayıt: alım işlenir, fiyat düzeltme/geri alma düzeltir, boşalınca kova silinir', () => {
   const s = freshState();
   s.markets = [{ id: 'bim', name: 'BİM' }];
-  const item = { id: 'i1', marketId: 'bim', priceCents: 4290, boughtAt: '2026-12-10T10:00:00' };
+  s.lists = [{ id: 'l1', name: 'Davet' }];
+  const item = { id: 'i1', listId: 'l1', marketId: 'bim', priceCents: 4290, boughtAt: '2026-12-10T10:00:00' };
 
   applyMonthlyBuy(s, item);
   assert.equal(s.monthly['2026-12'].totalCents, 4290);
   assert.equal(s.monthly['2026-12'].pricedCount, 1);
   assert.equal(s.monthly['2026-12'].byMarket['BİM'], 4290);
+  assert.deepEqual(s.monthly['2026-12'].byList['l1'], { name: 'Davet', cents: 4290 });
 
   // Fiyatı kaldır: toplam sıfırlanır, fiyatsız sayacı artar
   item.priceCents = null;
@@ -221,6 +223,9 @@ test('aile kurulumu (PIN kapalı) + varsayılan marketler + davet kodu', async (
   inviteCode = setup.json.state.family.inviteCode;
   assert.match(inviteCode, /^\S+-\d{4}$/);
   assert.equal(setup.json.state.family.pinRequired, false);
+  assert.equal(setup.json.state.lists.length, 1);
+  assert.equal(setup.json.state.lists[0].name, 'Haftalık Alışveriş');
+  assert.equal(setup.json.state.family.activeListId, setup.json.state.lists[0].id);
   assert.ok(setup.json.state.markets.length >= 6, 'varsayılan marketler gelmeli');
   const seededNames = (setup.json.state.frequent || []).map((f) => f.name);
   assert.deepEqual(seededNames, ['Ekmek', 'Süt', 'Kahve'], 'sık alınanlar hazır örneklerle gelmeli');
@@ -277,6 +282,68 @@ test('aylık toplamlar: fiyatlı/fiyatsız alım, fiyat düzeltme ve geri alma k
   assert.equal(bucket.totalCents, 10000);
   assert.equal(bucket.pricedCount, 1);
   assert.equal(bucket.byMarket['Migros'], undefined);
+});
+
+test('çoklu liste: hemen aktif olma, listeye ait ürün, yönetme yetkisi, silme ve aylık liste kırılımı', async () => {
+  const st0 = await req('/api/state', { cookie: ownerCookie });
+  const defaultListId = st0.json.family.activeListId;
+  const bimLocal = st0.json.markets.find((m) => m.name === 'BİM').id;
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+
+  const genc = await req('/api/join', { method: 'POST', body: { inviteCode, name: 'Genç' } });
+  assert.equal(genc.status, 201);
+
+  // Baba "Davet" listesi oluşturur: hemen aktif olur (ortak durum)
+  const created = await req('/api/lists', { method: 'POST', cookie: memberCookie, body: { name: 'Davet' } });
+  assert.equal(created.status, 201, JSON.stringify(created.json));
+  const davetId = created.json.list.id;
+  assert.equal(created.json.activeListId, davetId);
+  assert.equal(created.json.list.createdBy, babaId);
+
+  // Ürün, aktif listeye (Davet) eklenir; fiyatlı alınır
+  const pasta = await req('/api/items', { method: 'POST', cookie: memberCookie, body: { name: 'Pasta', marketId: bimLocal } });
+  assert.equal(pasta.json.item.listId, davetId);
+  await req(`/api/items/${pasta.json.item.id}/buy`, { method: 'POST', cookie: memberCookie, body: { priceCents: 7500 } });
+
+  // Açık listId ile varsayılan listeye ürün eklenebilir (aktif değişmez)
+  const weekly = await req('/api/items', { method: 'POST', cookie: ownerCookie, body: { name: 'Haftalık Süt', marketId: bimLocal, listId: defaultListId } });
+  assert.equal(weekly.json.item.listId, defaultListId);
+
+  let st = await req('/api/state', { cookie: ownerCookie });
+  assert.equal(st.json.family.activeListId, davetId);
+  assert.equal(st.json.monthly[monthKey].byList[davetId].cents, 7500);
+  assert.equal(st.json.monthly[monthKey].byList[davetId].name, 'Davet');
+
+  // Yönetme: oluşturmayan üye yeniden adlandıramaz; oluşturan ve kurucu yapabilir
+  const forbidden = await req(`/api/lists/${davetId}`, { method: 'PATCH', cookie: genc.cookie, body: { name: 'İzinsiz' } });
+  assert.equal(forbidden.status, 403);
+  const renamed = await req(`/api/lists/${davetId}`, { method: 'PATCH', cookie: memberCookie, body: { name: 'Akşam Daveti' } });
+  assert.equal(renamed.status, 200);
+  assert.equal(renamed.json.list.name, 'Akşam Daveti');
+  const renamedBack = await req(`/api/lists/${davetId}`, { method: 'PATCH', cookie: ownerCookie, body: { name: 'Davet' } });
+  assert.equal(renamedBack.status, 200);
+
+  // Aynı isimde ikinci liste yok
+  const dup = await req('/api/lists', { method: 'POST', cookie: ownerCookie, body: { name: 'davet' } });
+  assert.equal(dup.status, 409);
+
+  // Aktif liste silinemez
+  const delActive = await req(`/api/lists/${davetId}`, { method: 'DELETE', cookie: memberCookie });
+  assert.equal(delActive.status, 400);
+
+  // Varsayılan aktif yapılır, oluşturan Davet'i siler; ürünleri gider ama aylık liste kaydı kalır
+  const activated = await req(`/api/lists/${defaultListId}/activate`, { method: 'POST', cookie: ownerCookie, body: {} });
+  assert.equal(activated.status, 200);
+  const deleted = await req(`/api/lists/${davetId}`, { method: 'DELETE', cookie: memberCookie });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.json));
+
+  st = await req('/api/state', { cookie: ownerCookie });
+  assert.equal(st.json.lists.length, 1);
+  assert.equal(st.json.family.activeListId, defaultListId);
+  assert.ok(!st.json.items.some((i) => i.name === 'Pasta'));
+  assert.ok(st.json.items.some((i) => i.name === 'Haftalık Süt'));
+  assert.equal(st.json.monthly[monthKey].byList[davetId].cents, 7500);
 });
 
 test('market + ürün ekleme, iki markette aynı ürün, fiyatlı alma ve karşılaştırma kaydı', async () => {

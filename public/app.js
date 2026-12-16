@@ -59,6 +59,10 @@ const isOwner = () => me()?.role === 'owner';
 const memberById = (id) => state?.members.find((m) => m.id === id) || null;
 const marketById = (id) => state?.markets.find((m) => m.id === id) || null;
 const memberName = (id) => memberById(id)?.name || 'Eski üye';
+const listById = (id) => state?.lists?.find((l) => l.id === id) || null;
+const activeListId = () => state?.family?.activeListId || state?.lists?.[0]?.id || null;
+const itemListId = (i) => i?.listId || state?.lists?.[0]?.id || null;
+const canManageList = (list) => Boolean(list && (isOwner() || list.createdBy === me()?.id));
 
 function avatarHTML(member, cls = '') {
   if (!member) return `<span class="avatar ${cls}" style="background:#64748b">?</span>`;
@@ -355,7 +359,7 @@ function renderHeader() {
   $('#familyNameSub').textContent = state.family?.name || '';
   const m = me();
   $('#currentMemberChip').innerHTML = m ? `${avatarHTML(m)}<span>${esc(m.name)}</span>` : '';
-  const activeCount = state.items.filter((i) => i.status === 'active').length;
+  const activeCount = state.items.filter((i) => i.status === 'active' && itemListId(i) === activeListId()).length;
   const badge = $('#navActiveCount');
   badge.hidden = activeCount === 0;
   badge.textContent = activeCount;
@@ -364,6 +368,32 @@ function renderHeader() {
     days === null || days === undefined
       ? 'Alınan ürünler otomatik silinmez; dilediğinizde Ayarlar\u2019dan elle temizleyebilirsiniz. Fiyat özetleri korunur.'
       : `Alınan ürünler ${days} gün sonra otomatik silinir; fiyat karşılaştırma özetleri korunur.`;
+}
+
+function renderListSwitcher() {
+  if (!state) return;
+  const wrap = $('#listChips');
+  if (!wrap) return;
+  const act = activeListId();
+  const ordered = [...(state.lists || [])].sort(
+    (a, b) => (b.id === act ? 1 : 0) - (a.id === act ? 1 : 0) || (a.sort ?? 0) - (b.sort ?? 0),
+  );
+  wrap.innerHTML = ordered
+    .map((list) => {
+      const items = state.items.filter((i) => itemListId(i) === list.id);
+      const done = items.length > 0 && items.every((i) => i.status === 'bought');
+      const dotCls = done ? 'done' : items.length ? '' : 'empty';
+      const statusTxt = done ? 'Tamamlandı' : items.length ? 'Aktif' : 'Boş';
+      const sel = list.id === act;
+      return `
+        <span class="list-chip ${sel ? 'selected' : ''}" title="${esc(statusTxt)}">
+          <button type="button" class="list-chip-main" data-action="activate-list" data-id="${esc(list.id)}" aria-label="${esc(list.name)} listesini ${sel ? 'görüntüle' : 'aktif yap'}">
+            <span class="list-dot ${dotCls}"></span>${esc(list.name)}
+          </button>
+          <button type="button" class="list-chip-menu" data-action="manage-list" data-id="${esc(list.id)}" aria-label="${esc(list.name)} liste ayarları">•••</button>
+        </span>`;
+    })
+    .join('');
 }
 
 function isFrequentName(name) {
@@ -430,7 +460,7 @@ function itemRowHTML(item) {
 }
 
 function filteredItems() {
-  let items = state.items;
+  let items = state.items.filter((i) => itemListId(i) === activeListId());
   if (ui.filter === 'active') items = items.filter((i) => i.status === 'active');
   else if (ui.filter === 'bought') items = items.filter((i) => i.status === 'bought');
   if (ui.marketId !== 'all') items = items.filter((i) => i.marketId === ui.marketId);
@@ -453,7 +483,8 @@ function renderReceipt(scopeItems) {
   const total = priced.reduce((s, i) => s + i.priceCents, 0);
   const unpriced = bought.length - priced.length;
   const activeCount = scopeItems.length - bought.length;
-  const scopeName = ui.marketId === 'all' ? 'Genel liste' : marketById(ui.marketId)?.name || 'Market';
+  const scopeName =
+    ui.marketId === 'all' ? listById(activeListId())?.name || 'Genel liste' : marketById(ui.marketId)?.name || 'Market';
   const label = bought.length === 0 ? 'Fiş henüz boş' : unpriced > 0 ? 'Kabaca toplam' : 'Net toplam';
   el.hidden = false;
   el.innerHTML = `
@@ -469,14 +500,17 @@ function renderReceipt(scopeItems) {
 function renderItems() {
   if (!state) return;
   const market = ui.marketId !== 'all' ? marketById(ui.marketId) : null;
-  $('#listTitle').textContent = market ? market.name : 'Genel Liste';
+  const activeList = listById(activeListId());
+  $('#listTitle').textContent = market ? market.name : activeList?.name || 'Genel Liste';
   $('#listSubtitle').textContent = market
-    ? 'Bu market için alışveriş listesi'
+    ? `${activeList?.name || 'Genel'} listesi · ${market.name} marketi`
     : 'Ailenin ortak alışveriş listesi';
   $('#clearMarketFilter').hidden = !market;
 
   // Kapsam durumu (genel veya seçili market): ürünler silinene kadar görünür kalır
-  const scopeItems = state.items.filter((i) => ui.marketId === 'all' || i.marketId === ui.marketId);
+  const scopeItems = state.items.filter(
+    (i) => itemListId(i) === activeListId() && (ui.marketId === 'all' || i.marketId === ui.marketId),
+  );
   const statusTag = $('#listStatusTag');
   if (statusTag) {
     if (!scopeItems.length) {
@@ -518,11 +552,12 @@ function renderMarkets() {
   const todayStr = new Date().toDateString();
 
   const cardHTML = (m) => {
-    const activeCount = state.items.filter((i) => i.marketId === m.id && i.status === 'active').length;
+    const actId = activeListId();
+    const activeCount = state.items.filter((i) => i.marketId === m.id && i.status === 'active' && itemListId(i) === actId).length;
     const todayTotal = state.items
-      .filter((i) => i.marketId === m.id && i.status === 'bought' && new Date(i.boughtAt).toDateString() === todayStr)
+      .filter((i) => i.marketId === m.id && i.status === 'bought' && itemListId(i) === actId && new Date(i.boughtAt).toDateString() === todayStr)
       .reduce((sum, i) => sum + (i.priceCents || 0), 0);
-    const marketItems = state.items.filter((i) => i.marketId === m.id);
+    const marketItems = state.items.filter((i) => i.marketId === m.id && itemListId(i) === actId);
     const isDone = marketItems.length > 0 && activeCount === 0;
     const statusTag = isDone
       ? '<span class="tag market-done">Tamamlandı</span>'
@@ -612,6 +647,7 @@ function renderHistory() {
             <div class="item-meta">
               ${item.quantityText ? `<span class="tag">${esc(item.quantityText)}</span>` : ''}
               ${marketTagHTML(item)}
+              ${itemListId(item) !== activeListId() && listById(itemListId(item)) ? `<span class="tag">${esc(listById(itemListId(item)).name)}</span>` : ''}
               <span>${esc(memberName(item.boughtBy))} aldı · ${esc(fmtDateTime(item.boughtAt))}</span>
               ${item.priceCents !== null && item.priceCents !== undefined ? `<span class="item-price">${fmtMoney(item.priceCents)}</span>` : '<span>fiyatsız</span>'}
             </div>
@@ -664,6 +700,9 @@ function renderMonthly() {
         diffHTML = `<span class="month-diff ${cls}">önceki kayda göre ${sign}${pct.toFixed(1).replace('.', ',')}%</span>`;
       }
       const byEntries = Object.entries(m.byMarket || {}).sort((a, b) => b[1] - a[1]);
+      const byListEntries = Object.values(m.byList || {})
+        .filter((v) => v && v.cents > 0)
+        .sort((a, b) => b.cents - a.cents);
       return `
         <article class="month-card ${key === nowKey ? 'current' : ''}">
           <div class="month-top">
@@ -676,7 +715,8 @@ function renderMonthly() {
             ${unpriced ? `<span>${unpriced} fiyatsız</span>` : ''}
             ${diffHTML}
           </div>
-          ${byEntries.length ? `<div class="month-markets">${byEntries.map(([name, cents]) => `<span class="tag">${esc(name)} · ${fmtMoney(cents)}</span>`).join('')}</div>` : ''}
+          ${byEntries.length ? `<div class="month-markets"><span class="month-break-label">Market</span>${byEntries.map(([name, cents]) => `<span class="tag">${esc(name)} · ${fmtMoney(cents)}</span>`).join('')}</div>` : ''}
+          ${byListEntries.length ? `<div class="month-markets"><span class="month-break-label">Liste</span>${byListEntries.map((v) => `<span class="tag">${esc(v.name)} · ${fmtMoney(v.cents)}</span>`).join('')}</div>` : ''}
         </article>`;
     })
     .join('');
@@ -829,6 +869,7 @@ function renderAll() {
   if (!state) return;
   buildSelects();
   renderHeader();
+  renderListSwitcher();
   renderFrequent();
   renderItems();
   renderMarkets();
@@ -853,6 +894,12 @@ function marketOptions(selectedId) {
   );
 }
 
+function listOptions(selectedId) {
+  return (state?.lists || [])
+    .map((l) => `<option value="${esc(l.id)}" ${l.id === selectedId ? 'selected' : ''}>${esc(l.name)}</option>`)
+    .join('');
+}
+
 function openItemModal(item = null) {
   const isNew = !item;
   openModal(`
@@ -864,6 +911,7 @@ function openItemModal(item = null) {
         <label>Sayı <input id="imQtyValue" type="number" min="0" step="any" inputmode="decimal" value="${item?.quantityValue ?? ''}" placeholder="2"></label>
         <label>Birim <select id="imUnit">${unitOptions(item?.quantityUnit)}</select></label>
       </div>
+      <label>Liste <select id="imList">${listOptions(itemListId(item) || activeListId())}</select></label>
       <label>Market <select id="imMarket">${marketOptions(item?.marketId)}</select></label>
       <label>Not <input id="imNote" maxlength="200" value="${esc(item?.note || '')}" placeholder="Not (opsiyonel)"></label>
       <p class="hint">Miktar/birim girerseniz bu ürünün fiyatı marketler arasında birim fiyat olarak karşılaştırılır.</p>
@@ -880,6 +928,7 @@ function openItemModal(item = null) {
       quantityValue: $('#imQtyValue').value === '' ? null : Number($('#imQtyValue').value),
       quantityUnit: $('#imUnit').value || null,
       marketId: $('#imMarket').value || null,
+      listId: $('#imList').value || null,
       note: $('#imNote').value.trim(),
     };
     try {
@@ -1002,6 +1051,88 @@ function openMarketModal(market = null) {
   });
 }
 
+function openNewListModal() {
+  openModal(`
+    ${modalHead('Yeni Liste Oluştur')}
+    <form id="newListForm">
+      <label>Liste adı <input id="nlName" required maxlength="40" placeholder="örn. Davet"></label>
+      <p class="hint">Yeni liste hemen aktif olur ve herkes görür. Sık alınanlar ve fiyat geçmişi tüm listelerle ortak kalır.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal">Vazgeç</button>
+        <button type="submit" class="btn primary">Oluştur ve Aktif Yap</button>
+      </div>
+    </form>`);
+  $('#newListForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api('/api/lists', { method: 'POST', body: { name: $('#nlName').value.trim() } });
+      closeModal();
+      toast(`"${res.list.name}" oluşturuldu ve aktif yapıldı.`);
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+  });
+}
+
+function openListManage(list) {
+  if (!list) return;
+  const canManage = canManageList(list);
+  const items = state.items.filter((i) => itemListId(i) === list.id);
+  const done = items.length > 0 && items.every((i) => i.status === 'bought');
+  const isActive = list.id === activeListId();
+  const statusTxt = done ? 'Tamamlandı' : items.length ? 'Aktif' : 'Boş';
+  openModal(`
+    ${modalHead('Liste Yönetimi')}
+    <p><strong>${esc(list.name)}</strong> · ${esc(statusTxt)} · ${items.length} ürün</p>
+    <p class="muted small">Oluşturan: ${esc(memberName(list.createdBy))}${canManage ? '' : ' (yönetim yalnızca oluşturana ve kurulucuya aittir)'}</p>
+    <form id="listRenameForm">
+      <label>Liste adı <input id="lmName" required maxlength="40" value="${esc(list.name)}" ${canManage ? '' : 'disabled'}></label>
+      <div class="modal-actions">
+        ${isActive ? '' : '<button type="button" class="btn" id="lmActivate">Aktif Yap</button>'}
+        <button type="submit" class="btn primary" ${canManage ? '' : 'disabled'}>Yeni Adı Kaydet</button>
+      </div>
+    </form>
+    ${canManage ? `<div class="modal-actions"><button type="button" class="btn danger" id="lmDelete" ${isActive ? 'disabled' : ''}>${isActive ? 'Aktif liste silinemez' : 'Listeyi Sil'}</button></div>` : ''}
+    ${isActive ? '<p class="hint">Aktif listeyi silmek için önce başka bir listeyi aktif yapın.</p>' : ''}
+    <div class="modal-actions"><button type="button" class="btn ghost" data-action="close-modal">Kapat</button></div>`);
+
+  const activateBtn = $('#lmActivate');
+  if (activateBtn) {
+    activateBtn.addEventListener('click', async () => {
+      try {
+        await api(`/api/lists/${encodeURIComponent(list.id)}/activate`, { method: 'POST', body: {} });
+        closeModal();
+        toast(`"${list.name}" aktif liste yapıldı.`);
+        await refetchState();
+      } catch (err) { modalError(err.message); }
+    });
+  }
+  $('#listRenameForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api(`/api/lists/${encodeURIComponent(list.id)}`, { method: 'PATCH', body: { name: $('#lmName').value.trim() } });
+      closeModal();
+      toast('Liste adı güncellendi.');
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+  });
+  const deleteBtn = $('#lmDelete');
+  if (deleteBtn && !deleteBtn.disabled) {
+    deleteBtn.addEventListener('click', async () => {
+      if (!deleteBtn.dataset.armed) {
+        deleteBtn.dataset.armed = '1';
+        deleteBtn.textContent = `Emin misiniz? "${list.name}" ve içindeki ${items.length} ürün silinecek — tekrar basın`;
+        return;
+      }
+      try {
+        await api(`/api/lists/${encodeURIComponent(list.id)}`, { method: 'DELETE' });
+        closeModal();
+        toast(`"${list.name}" listesi silindi.`);
+        await refetchState();
+      } catch (err) { modalError(err.message); }
+    });
+  }
+}
+
 function openResetPinModal(member) {
   openModal(`
     ${modalHead(`${member.name} — PIN Sıfırla`)}
@@ -1097,6 +1228,7 @@ async function handleAction(action, el) {
             quantityUnit: item.quantityUnit || null,
             marketId: item.marketId || null,
             note: item.note || '',
+            listId: itemListId(item),
           },
         });
         toast(`"${item.name}" tekrar listeye eklendi.`);
@@ -1107,7 +1239,9 @@ async function handleAction(action, el) {
     case 'add-frequent': {
       const entry = (state.frequent || []).find((e) => e.id === id);
       if (!entry) break;
-      const existing = state.items.find((i) => i.status === 'active' && trLower(i.name) === trLower(entry.name));
+      const existing = state.items.find(
+        (i) => i.status === 'active' && itemListId(i) === activeListId() && trLower(i.name) === trLower(entry.name),
+      );
       if (existing) {
         const ok = await confirmModal({
           title: 'Zaten Listede Var',
@@ -1148,6 +1282,21 @@ async function handleAction(action, el) {
         toast(res.alreadyExisted ? `"${item.name}" zaten sık alınanlarda var.` : `"${item.name}" sık alınanlara eklendi.`);
         await refetchState();
       } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'activate-list': {
+      const list = listById(id);
+      if (!list || list.id === activeListId()) break;
+      try {
+        await api(`/api/lists/${encodeURIComponent(list.id)}/activate`, { method: 'POST', body: {} });
+        toast(`Aktif liste: ${list.name}`);
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'manage-list': {
+      const list = listById(id);
+      if (list) openListManage(list);
       break;
     }
     case 'open-market':
@@ -1303,6 +1452,8 @@ function bindEvents() {
     } catch (err) { toast(err.message, 'error'); }
   });
 
+  $('#newListBtn').addEventListener('click', () => openNewListModal());
+
   $('#logoutBtn').addEventListener('click', async () => {
     try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* yoksay */ }
     showLoggedOut();
@@ -1315,7 +1466,9 @@ function bindEvents() {
     const name = $('#newItemName').value.trim();
     if (!name) return;
     const toFrequent = $('#newItemFrequent').checked;
-    const existing = state?.items.find((i) => i.status === 'active' && trLower(i.name) === trLower(name));
+    const existing = state?.items.find(
+      (i) => i.status === 'active' && itemListId(i) === activeListId() && trLower(i.name) === trLower(name),
+    );
     if (existing) {
       const ok = await confirmModal({
         title: 'Zaten Listede Var',

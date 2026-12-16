@@ -45,6 +45,7 @@ function freshState() {
     version: 1,
     family: null,
     members: [],
+    lists: [],
     markets: [],
     items: [],
     prices: {},
@@ -58,12 +59,33 @@ function normalizeLoaded(raw) {
   const base = freshState();
   const s = { ...base, ...raw };
   s.members = Array.isArray(raw.members) ? raw.members : [];
+  s.lists = Array.isArray(raw.lists) ? raw.lists.filter((l) => l && l.id && l.name) : [];
   s.markets = Array.isArray(raw.markets) ? raw.markets : [];
   s.items = Array.isArray(raw.items) ? raw.items : [];
   s.prices = raw.prices && typeof raw.prices === 'object' ? raw.prices : {};
+  // Çoklu liste geçişi: liste yoksa varsayılan liste oluşur, ürünler ona atanır
+  if (s.family && !s.lists.length) {
+    s.lists = [{
+      id: crypto.randomUUID(),
+      name: 'Haftalık Alışveriş',
+      createdBy: s.members[0]?.id || null,
+      createdAt: s.family.createdAt || new Date().toISOString(),
+      sort: 0,
+    }];
+  }
+  if (s.family) {
+    if (!s.lists.some((l) => l.id === s.family.activeListId)) s.family.activeListId = s.lists[0]?.id || null;
+    const listIds = new Set(s.lists.map((l) => l.id));
+    for (const item of s.items) {
+      if (!item.listId || !listIds.has(item.listId)) item.listId = s.family.activeListId;
+    }
+  }
   s.settings = { boughtRetentionDays: 7, ...(raw.settings || {}) };
   if (raw.monthly && typeof raw.monthly === 'object' && !Array.isArray(raw.monthly)) {
     s.monthly = raw.monthly;
+    for (const bucket of Object.values(s.monthly)) {
+      if (bucket && typeof bucket === 'object' && !bucket.byList) bucket.byList = {};
+    }
   } else {
     // Eski dosyadan geçiş: hâlâ listede olan alınmış ürünlerden aylık kayıt türetilir
     s.monthly = {};
@@ -280,6 +302,20 @@ function getMarket(id) {
   return state.markets.find((m) => m.id === id) || null;
 }
 
+function getList(id) {
+  return (state.lists || []).find((l) => l.id === id) || null;
+}
+
+function activeListIdOf(target) {
+  const t = target || state;
+  if (t.family?.activeListId && (t.lists || []).some((l) => l.id === t.family.activeListId)) return t.family.activeListId;
+  return (t.lists && t.lists[0]?.id) || null;
+}
+
+function canManageList(member, list) {
+  return Boolean(member && list && (member.role === 'owner' || list.createdBy === member.id));
+}
+
 function publicMember(m) {
   return {
     id: m.id,
@@ -296,8 +332,9 @@ function sanitizeState(current) {
     version: state.version,
     initialized: Boolean(state.family),
     family: state.family
-      ? { name: state.family.name, inviteCode: state.family.inviteCode, pinRequired: state.family.pinRequired, createdAt: state.family.createdAt }
+      ? { name: state.family.name, inviteCode: state.family.inviteCode, pinRequired: state.family.pinRequired, activeListId: state.family.activeListId || null, createdAt: state.family.createdAt }
       : null,
+    lists: state.lists || [],
     members: state.members.map(publicMember),
     markets: state.markets,
     items: state.items,
@@ -390,7 +427,7 @@ function monthlyBucket(target, item, create) {
   if (!target.monthly || typeof target.monthly !== 'object') target.monthly = {};
   if (!target.monthly[key]) {
     if (!create) return null;
-    target.monthly[key] = { totalCents: 0, pricedCount: 0, unpricedCount: 0, byMarket: {} };
+    target.monthly[key] = { totalCents: 0, pricedCount: 0, unpricedCount: 0, byMarket: {}, byList: {} };
   }
   return { key, bucket: target.monthly[key] };
 }
@@ -400,6 +437,7 @@ function monthlyContrib(target, item, priceCents, delta) {
   if (!found) return;
   const { key, bucket } = found;
   bucket.byMarket = bucket.byMarket || {};
+  bucket.byList = bucket.byList || {};
   if (priceCents === null || priceCents === undefined) {
     bucket.unpricedCount = Math.max(0, (bucket.unpricedCount || 0) + delta);
   } else {
@@ -409,6 +447,14 @@ function monthlyContrib(target, item, priceCents, delta) {
     const next = (bucket.byMarket[name] || 0) + priceCents * delta;
     if (next > 0) bucket.byMarket[name] = next;
     else delete bucket.byMarket[name];
+    // Liste kırılımı: liste kimliğiyle tutulur (adı değişse de geçmiş bozulmaz), ad anlık görüntüden alınır
+    const listId = item.listId || activeListIdOf(target) || 'liste';
+    const listName = (target.lists || []).find((l) => l.id === listId)?.name || 'Liste';
+    const cur = bucket.byList[listId] || { name: listName, cents: 0 };
+    cur.name = listName;
+    cur.cents += priceCents * delta;
+    if (cur.cents > 0) bucket.byList[listId] = cur;
+    else delete bucket.byList[listId];
   }
   if (!bucket.totalCents && !bucket.pricedCount && !bucket.unpricedCount) delete target.monthly[key];
 }
@@ -604,7 +650,9 @@ async function handleApi(req, res, url) {
       role: 'owner',
       createdAt: nowISO(),
     };
-    state.family = { name: familyName, inviteCode: generateInviteCode(), pinRequired, createdAt: nowISO() };
+    const defaultList = { id: uid(), name: 'Haftalık Alışveriş', createdBy: owner.id, createdAt: nowISO(), sort: 0 };
+    state.family = { name: familyName, inviteCode: generateInviteCode(), pinRequired, activeListId: defaultList.id, createdAt: nowISO() };
+    state.lists = [defaultList];
     state.members = [owner];
     state.markets = DEFAULT_MARKETS.map((m, i) => ({ id: uid(), name: m.name, color: m.color, active: true, sort: i }));
     state.items = [];
@@ -717,6 +765,59 @@ async function handleApi(req, res, url) {
     return sendJson(res, 200, sanitizeState(me));
   }
 
+  // Listeler (çoklu liste; biri aktif, diğerleri isimli bekler)
+  if (method === 'POST' && pathName === '/api/lists') {
+    const body = await readBody(req);
+    const name = cleanName(body.name, 'Liste adı');
+    if ((state.lists || []).some((l) => trLower(l.name) === trLower(name))) throw new HttpError(409, 'Bu isimde bir liste zaten var.');
+    const list = {
+      id: uid(),
+      name,
+      createdBy: me.id,
+      createdAt: nowISO(),
+      sort: (state.lists || []).reduce((m, l) => Math.max(m, l.sort ?? -1), -1) + 1,
+    };
+    state.lists.push(list);
+    state.family.activeListId = list.id; // yeni liste hemen aktif olur
+    commit();
+    return sendJson(res, 201, { list, activeListId: list.id });
+  }
+
+  const listMatch = pathName.match(/^\/api\/lists\/([^/]+)(?:\/(activate))?$/);
+  if (listMatch) {
+    const list = getList(listMatch[1]);
+    if (!list) throw new HttpError(404, 'Liste bulunamadı.');
+    const action = listMatch[2];
+
+    if (method === 'POST' && action === 'activate') {
+      await readBody(req).catch(() => ({}));
+      state.family.activeListId = list.id;
+      commit();
+      return sendJson(res, 200, { list, activeListId: list.id });
+    }
+
+    if (method === 'PATCH' && !action) {
+      if (!canManageList(me, list)) throw new HttpError(403, 'Yalnızca listeyi oluşturan veya kurucu bu listeyi yönetebilir.');
+      const body = await readBody(req);
+      if (body.name !== undefined) {
+        const name = cleanName(body.name, 'Liste adı');
+        if ((state.lists || []).some((l) => l.id !== list.id && trLower(l.name) === trLower(name))) throw new HttpError(409, 'Bu isimde bir liste zaten var.');
+        list.name = name;
+      }
+      commit();
+      return sendJson(res, 200, { list });
+    }
+
+    if (method === 'DELETE' && !action) {
+      if (!canManageList(me, list)) throw new HttpError(403, 'Yalnızca listeyi oluşturan veya kurucu bu listeyi silebilir.');
+      if (state.family.activeListId === list.id) throw new HttpError(400, 'Aktif liste silinemez. Önce başka bir listeyi aktif yapın.');
+      state.lists = state.lists.filter((l) => l.id !== list.id);
+      state.items = state.items.filter((i) => i.listId !== list.id);
+      commit();
+      return sendJson(res, 200, { ok: true });
+    }
+  }
+
   // Sık alınanlar (ayrı frequent.json dosyasında yaşar)
   if (method === 'POST' && pathName === '/api/frequent') {
     const body = await readBody(req);
@@ -751,6 +852,7 @@ async function handleApi(req, res, url) {
     await readBody(req).catch(() => ({}));
     const item = {
       id: uid(),
+      listId: activeListIdOf(state),
       name: entry.name,
       quantityText: entry.quantityText || '',
       note: entry.note || '',
@@ -821,9 +923,12 @@ async function handleApi(req, res, url) {
     const name = cleanName(body.name, 'Ürün adı', 60);
     const marketId = body.marketId || null;
     if (marketId && !getMarket(marketId)) throw new HttpError(400, 'Seçilen market bulunamadı.');
+    const listId = body.listId || activeListIdOf(state);
+    if (body.listId && !getList(body.listId)) throw new HttpError(400, 'Seçilen liste bulunamadı.');
     const { quantityValue, quantityUnit } = cleanQuantity(body.quantityValue, body.quantityUnit);
     const item = {
       id: uid(),
+      listId,
       name,
       quantityText: String(body.quantityText || '').trim().slice(0, 60),
       note: String(body.note || '').trim().slice(0, 200),
@@ -858,6 +963,10 @@ async function handleApi(req, res, url) {
         const marketId = body.marketId || null;
         if (marketId && !getMarket(marketId)) throw new HttpError(400, 'Seçilen market bulunamadı.');
         item.marketId = marketId;
+      }
+      if (body.listId !== undefined) {
+        if (!body.listId || !getList(body.listId)) throw new HttpError(400, 'Seçilen liste bulunamadı.');
+        item.listId = body.listId;
       }
       if (body.quantityValue !== undefined || body.quantityUnit !== undefined) {
         const q = cleanQuantity(

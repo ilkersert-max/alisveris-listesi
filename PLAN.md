@@ -174,7 +174,7 @@ Küçük Node sunucusu (tek süreç, Docker veya doğrudan node)
 
 ## 11. Çoklu Liste Planı (sonraki iş — plan aşamasında)
 
-> Tarih: 16.12.2026 · Durum: **Plan hazır, kodlama onayı ve aşağıdaki kararlar bekleniyor.** Bu iş, liste durumu/fiş/aylık toplamlar işi bittikten sonra uygulanacak.
+> Tarih: 16.12.2026 · Durum: **Uygulandı.** Kararlar: aktif listedeki alışverişi herkes yapar ve aktif listeyi herkes değiştirebilir; liste oluşturma herkese açık, yönetme (yeniden adlandırma/silme) oluşturana ve kurucuya aittir; yeni liste hemen aktif olur; aylık kartta liste kırılımı vardır.
 
 ### Amaç
 
