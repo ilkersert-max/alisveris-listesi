@@ -168,8 +168,24 @@
               </label>
               <label class="grow">Not <input id="newItemNote" maxlength="200" placeholder="Not (opsiyonel)"></label>
             </div>
+            <label class="check-row freq-check">
+              <input type="checkbox" id="newItemFrequent">
+              <span>Bu ürünü <strong>sık alınanlara</strong> da ekle</span>
+            </label>
           </details>
         </form>
+
+        <section class="card frequent-card" aria-label="Sık alınanlar">
+          <div class="frequent-head">
+            <h3>Sık Alınanlar</h3>
+            <span class="muted small" id="frequentCount"></span>
+          </div>
+          <div id="frequentChips" class="frequent-chips"></div>
+          <p id="frequentEmpty" class="muted small" hidden>
+            Henüz sık alınan yok. Ürün eklerken <strong>"sık alınanlara da ekle"</strong>yi işaretleyin ya da ürün detayından <strong>"Sık'a Ekle"</strong>ye basın.
+          </p>
+          <p class="muted small" style="margin-top:.5rem">Çipi dokunduğunuzda ürün listeye eklenir; × ile sık alınanlardan çıkarılır.</p>
+        </section>
 
         <div class="filters card">
           <input id="searchInput" type="search" placeholder="Listede ara…" aria-label="Listede ara">

@@ -4,6 +4,7 @@ Telefon ve bilgisayardan ortak kullanılan, web tabanlı aile alışveriş liste
 
 - **Genel liste + market listeleri:** tek ürün havuzu; genel liste hepsini, market sayfası yalnızca o marketi gösterir.
 - **Canlı senkron:** biri ekleyince / alınca herkesin ekranı anında güncellenir (SSE). Ekleyen ve alan kişi görünür.
+- **Sık Alınanlar:** ayrı `frequent.json` dosyasında tutulur (hazır örnekler: Ekmek, Süt, Kahve). Ürün eklerken "sık alınanlara da ekle" işaretlenebilir veya ürün detayından **"Sık'a Ekle"**ye basılabilir; sık alınan çiplerine dokununca ürün tek seferde listeye eklenir.
 - **Kişisel giriş:** isim seçimi + **opsiyonel PIN** (aile kurucusu ayardan açar/kapar).
 - **Fiyat karşılaştırma:** alınan ürünün fiyatı market bazında kaydedilir; aynı ürünün farklı marketlerdeki son fiyatları (varsa birim fiyatıyla) karşılaştırılır, en ucuz vurgulanır.
 - **Sade veri:** veritabanı yok — tüm veri tek küçük `data.json` dosyasında. Alınan ürünler varsayılan **7 gün** sonra otomatik silinir (ayarlanabilir), fiyat özetleri korunur.
@@ -51,7 +52,7 @@ Uygulama evdeki bir bilgisayarda/NAS'ta çalışırsa aile bireylerinin ev dış
 
 ## GitHub kullanımı
 
-Proje kökünde `git init` ile yerel depo hazırdır; `data.json` `.gitignore` ile hariç tutulur (veri repoya girmez). GitHub'da boş bir depo oluşturup bağlayabilirsiniz:
+Proje kökünde `git init` ile yerel depo hazırdır; `data.json` ve `frequent.json` `.gitignore` ile hariç tutulur (veri repoya girmez). GitHub'da boş bir depo oluşturup bağlayabilirsiniz:
 
 ```bash
 git remote add origin https://github.com/<kullanici-adiniz>/alisveris-listesi.git
@@ -80,6 +81,7 @@ public/
 test/server.test.js        Birim + entegrasyon testleri
 PLAN.md                    Uygulama planı ve kararlar
 data.json                  Çalışma verisi (otomatik oluşur, repoya girmez)
+frequent.json              Sık alınanlar şablonları (data.json ile aynı klasörde, repoya girmez)
 ```
 
 ## Ortam değişkenleri

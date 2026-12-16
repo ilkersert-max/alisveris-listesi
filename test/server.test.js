@@ -20,6 +20,7 @@ const {
   priceKeyFor,
   hashPin,
   verifyPin,
+  sortFrequent,
 } = require('../server.js');
 
 // ---------- Birim testler ----------
@@ -84,6 +85,15 @@ test('fiyat kaydı: birim fiyat hesaplanır, geri alınca kayıt silinir', () =>
   assert.equal(s.prices[key].entries[0].totalCents, 7990);
   removePriceEntry(s, 'i1');
   assert.equal(Object.keys(s.prices).length, 0);
+});
+
+test('sortFrequent: çok kullanılan üstte, eşitlikte ekleme sırası korunur', () => {
+  const sorted = sortFrequent([
+    { id: 'a', useCount: 2, sort: 2, createdAt: '2026-01-03T00:00:00Z' },
+    { id: 'b', useCount: 5, sort: 0, createdAt: '2026-01-01T00:00:00Z' },
+    { id: 'c', useCount: 2, sort: 1, createdAt: '2026-01-02T00:00:00Z' },
+  ]);
+  assert.deepEqual(sorted.map((e) => e.id), ['b', 'c', 'a']);
 });
 
 // ---------- Entegrasyon testleri (gerçek sunucu) ----------
@@ -180,6 +190,8 @@ test('aile kurulumu (PIN kapalı) + varsayılan marketler + davet kodu', async (
   assert.match(inviteCode, /^\S+-\d{4}$/);
   assert.equal(setup.json.state.family.pinRequired, false);
   assert.ok(setup.json.state.markets.length >= 6, 'varsayılan marketler gelmeli');
+  const seededNames = (setup.json.state.frequent || []).map((f) => f.name);
+  assert.deepEqual(seededNames, ['Ekmek', 'Süt', 'Kahve'], 'sık alınanlar hazır örneklerle gelmeli');
 });
 
 test('davet koduyla ikinci üye katılır, yanlış kod reddedilir', async () => {
@@ -304,6 +316,47 @@ test('canlı senkron (SSE) hazır ve değişim bildirimi gönderir', async () =>
     clearTimeout(timer);
     controller.abort();
   }
+});
+
+test('sık alınanlar: üründen ekleme (yinelenmez), şablondan listeye ekleme ve çıkarma', async () => {
+  // Listeye bir ürün girip "Sık'a Ekle" akışı (from-item)
+  const add = await req('/api/items', {
+    method: 'POST', cookie: memberCookie,
+    body: { name: 'Yumurta', quantityText: '15 adet', quantityValue: 15, quantityUnit: 'adet', marketId: bimId },
+  });
+  assert.equal(add.status, 201);
+  const yumurtaItemId = add.json.item.id;
+
+  const first = await req(`/api/frequent/from-item/${yumurtaItemId}`, { method: 'POST', cookie: memberCookie, body: {} });
+  assert.equal(first.status, 201, JSON.stringify(first.json));
+  assert.equal(first.json.alreadyExisted, false);
+  const yumurtaEntryId = first.json.entry.id;
+
+  const again = await req(`/api/frequent/from-item/${yumurtaItemId}`, { method: 'POST', cookie: ownerCookie, body: {} });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.alreadyExisted, true);
+  assert.equal(again.json.entry.id, yumurtaEntryId);
+
+  // Şablondan doğrudan listeye ekleme: yeni alışveriş kalemi oluşur, kullanım sayacı artar
+  const used = await req(`/api/frequent/${yumurtaEntryId}/add`, { method: 'POST', cookie: ownerCookie, body: {} });
+  assert.equal(used.status, 201, JSON.stringify(used.json));
+  assert.equal(used.json.item.name, 'Yumurta');
+  assert.equal(used.json.item.status, 'active');
+  assert.equal(used.json.entry.useCount, 1);
+
+  // Şablonla doğrudan sık alınan oluşturma + geçersiz kayıt reddi
+  const created = await req('/api/frequent', { method: 'POST', cookie: ownerCookie, body: { name: 'Peynir', quantityText: '500 g', quantityValue: 500, quantityUnit: 'g' } });
+  assert.equal(created.status, 201);
+  const bad = await req('/api/frequent', { method: 'POST', cookie: ownerCookie, body: { name: '  ' } });
+  assert.equal(bad.status, 400);
+
+  // Sık alınanlardan çıkarma; listeye eklenmiş ürün etkilenmez
+  const del = await req(`/api/frequent/${created.json.entry.id}`, { method: 'DELETE', cookie: ownerCookie });
+  assert.equal(del.status, 200);
+  const st = await req('/api/state', { cookie: ownerCookie });
+  assert.ok(!st.json.frequent.some((f) => f.name === 'Peynir'));
+  assert.ok(st.json.frequent.some((f) => f.name === 'Yumurta'));
+  assert.ok(st.json.items.filter((i) => i.name === 'Yumurta' && i.status === 'active').length >= 2);
 });
 
 test('elle temizlik alınanları siler ama fiyat özetlerini korur', async () => {

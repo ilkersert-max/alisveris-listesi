@@ -38,6 +38,7 @@ const ICONS = {
   repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
   x: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
   tag: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>',
+  star: '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2l2.94 6.36 6.96.8-5.16 4.73 1.38 6.86L12 17.3l-6.12 3.45 1.38-6.86L2.1 9.16l6.96-.8z"/></svg>',
 };
 
 // ---------- Durum ----------
@@ -363,6 +364,30 @@ function renderHeader() {
     days === null || days === undefined
       ? 'Alınan ürünler otomatik silinmez; dilediğinizde Ayarlar\u2019dan elle temizleyebilirsiniz. Fiyat özetleri korunur.'
       : `Alınan ürünler ${days} gün sonra otomatik silinir; fiyat karşılaştırma özetleri korunur.`;
+}
+
+function isFrequentName(name) {
+  return (state?.frequent || []).some((e) => trLower(e.name) === trLower(name));
+}
+
+function renderFrequent() {
+  if (!state) return;
+  const list = state.frequent || [];
+  $('#frequentCount').textContent = list.length ? `${list.length} ürün` : '';
+  $('#frequentEmpty').hidden = list.length > 0;
+  $('#frequentChips').innerHTML = list
+    .map((entry) => {
+      const market = entry.marketId ? marketById(entry.marketId) : null;
+      const sub = [entry.quantityText, market?.name].filter(Boolean).join(' · ');
+      return `
+        <span class="freq-chip" title="${esc(entry.name)}">
+          <button type="button" class="freq-main" data-action="add-frequent" data-id="${esc(entry.id)}" aria-label="${esc(entry.name)} listeye ekle">
+            <span class="freq-star">${ICONS.star}</span>${esc(entry.name)}${sub ? `<small>${esc(sub)}</small>` : ''}
+          </button>
+          <button type="button" class="freq-del" data-action="delete-frequent" data-id="${esc(entry.id)}" aria-label="${esc(entry.name)} sık alınanlardan çıkar" title="Sık alınanlardan çıkar">×</button>
+        </span>`;
+    })
+    .join('');
 }
 
 function marketTagHTML(item) {
@@ -694,6 +719,7 @@ function renderAll() {
   if (!state) return;
   buildSelects();
   renderHeader();
+  renderFrequent();
   renderItems();
   renderMarkets();
   renderHistory();
@@ -812,6 +838,9 @@ function openDetailModal(item) {
   const market = marketById(item.marketId);
   const bought = item.status === 'bought';
   const groups = comparisonGroups({ productName: item.name, unit: item.quantityValue || item.quantityUnit ? item.quantityUnit : undefined });
+  const frequentBit = isFrequentName(item.name)
+    ? '<button type="button" class="btn" disabled>Sık Alınanlarda ✓</button>'
+    : `<button type="button" class="btn" data-action="add-to-frequent" data-id="${esc(item.id)}"><span class="freq-star">${ICONS.star}</span> Sık'a Ekle</button>`;
   openModal(`
     ${modalHead('Ürün Detayı')}
     <p style="font-size:1.15rem;margin-bottom:.2rem"><strong>${esc(item.name)}</strong></p>
@@ -828,6 +857,7 @@ function openDetailModal(item) {
     ${comparisonHTML(groups)}
     <div class="modal-actions">
       <button type="button" class="btn" data-action="close-modal">Kapat</button>
+      ${frequentBit}
       ${bought
         ? `<button type="button" class="btn" data-action="price-item" data-id="${esc(item.id)}">Fiyatı Düzenle</button>
            <button type="button" class="btn primary" data-action="undo-item" data-id="${esc(item.id)}">Geri Al</button>`
@@ -960,6 +990,52 @@ async function handleAction(action, el) {
           },
         });
         toast(`"${item.name}" tekrar listeye eklendi.`);
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'add-frequent': {
+      const entry = (state.frequent || []).find((e) => e.id === id);
+      if (!entry) break;
+      const existing = state.items.find((i) => i.status === 'active' && trLower(i.name) === trLower(entry.name));
+      if (existing) {
+        const ok = await confirmModal({
+          title: 'Zaten Listede Var',
+          text: `"${existing.name}" zaten bekleyenlerde var. Yine de bir tane daha eklensin mi?`,
+          confirmText: 'Yine de Ekle',
+        });
+        if (!ok) break;
+      }
+      try {
+        await api(`/api/frequent/${encodeURIComponent(entry.id)}/add`, { method: 'POST', body: {} });
+        toast(`"${entry.name}" listeye eklendi.`);
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'delete-frequent': {
+      const entry = (state.frequent || []).find((e) => e.id === id);
+      if (!entry) break;
+      const ok = await confirmModal({
+        title: 'Sık Alınanlardan Çıkar',
+        text: `"${entry.name}" sık alınanlardan çıkarılsın mı? Listede bekleyen ürün etkilenmez.`,
+        confirmText: 'Çıkar',
+        danger: true,
+      });
+      if (!ok) break;
+      try {
+        await api(`/api/frequent/${encodeURIComponent(entry.id)}`, { method: 'DELETE' });
+        toast(`"${entry.name}" sık alınanlardan çıkarıldı.`);
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'add-to-frequent': {
+      if (!item) break;
+      try {
+        const res = await api(`/api/frequent/from-item/${encodeURIComponent(item.id)}`, { method: 'POST', body: {} });
+        closeModal();
+        toast(res.alreadyExisted ? `"${item.name}" zaten sık alınanlarda var.` : `"${item.name}" sık alınanlara eklendi.`);
         await refetchState();
       } catch (err) { toast(err.message, 'error'); }
       break;
@@ -1128,6 +1204,7 @@ function bindEvents() {
     e.preventDefault();
     const name = $('#newItemName').value.trim();
     if (!name) return;
+    const toFrequent = $('#newItemFrequent').checked;
     const existing = state?.items.find((i) => i.status === 'active' && trLower(i.name) === trLower(name));
     if (existing) {
       const ok = await confirmModal({
@@ -1138,7 +1215,7 @@ function bindEvents() {
       if (!ok) return;
     }
     try {
-      await api('/api/items', {
+      const created = await api('/api/items', {
         method: 'POST',
         body: {
           name,
@@ -1151,7 +1228,16 @@ function bindEvents() {
       });
       e.target.reset();
       buildSelects();
-      toast('Ürün eklendi.');
+      if (toFrequent && created.item) {
+        try {
+          const freqRes = await api(`/api/frequent/from-item/${encodeURIComponent(created.item.id)}`, { method: 'POST', body: {} });
+          toast(freqRes.alreadyExisted ? 'Ürün eklendi (zaten sık alınanlardaydı).' : 'Ürün eklendi ve sık alınanlara eklendi.');
+        } catch (freqErr) {
+          toast(`Ürün eklendi; sık alınanlara eklenemedi: ${freqErr.message}`, 'error');
+        }
+      } else {
+        toast('Ürün eklendi.');
+      }
       await refetchState();
     } catch (err) { toast(err.message, 'error'); }
   });

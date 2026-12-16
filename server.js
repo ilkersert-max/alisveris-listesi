@@ -14,6 +14,7 @@ const crypto = require('node:crypto');
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
+const FREQUENT_FILE = process.env.FREQUENT_FILE || path.join(path.dirname(DATA_FILE), 'frequent.json');
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const TOKEN_TTL_SECONDS = 180 * 24 * 3600; // 180 gün
 const DAY_MS = 24 * 3600 * 1000;
@@ -87,6 +88,68 @@ function saveState() {
     if (fs.existsSync(DATA_FILE)) fs.copyFileSync(DATA_FILE, `${DATA_FILE}.bak`);
   } catch { /* yedek alınamazsa yazmaya devam et */ }
   fs.renameSync(tmp, DATA_FILE);
+}
+
+// ---------- Sık alınanlar (ayrı JSON dosyası) ----------
+
+function seedFrequentItems() {
+  const at = new Date().toISOString();
+  const tpl = [
+    { name: 'Ekmek', quantityText: '1 adet', quantityValue: 1, quantityUnit: 'adet' },
+    { name: 'Süt', quantityText: '1 litre', quantityValue: 1, quantityUnit: 'litre' },
+    { name: 'Kahve', quantityText: '1 paket', quantityValue: 1, quantityUnit: 'paket' },
+  ];
+  return tpl.map((t, i) => ({
+    id: crypto.randomUUID(),
+    ...t,
+    marketId: null,
+    note: '',
+    useCount: 0,
+    lastUsedAt: null,
+    createdBy: null,
+    createdAt: at,
+    sort: i,
+  }));
+}
+
+function loadFrequent() {
+  for (const file of [FREQUENT_FILE, `${FREQUENT_FILE}.bak`]) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (raw && Array.isArray(raw.items)) return { version: 1, items: raw.items };
+    } catch { /* sıradakini dene */ }
+  }
+  return { version: 1, items: seedFrequentItems() };
+}
+
+let frequentState = loadFrequent();
+if (!fs.existsSync(FREQUENT_FILE)) {
+  try { saveFrequentState(); } catch { /* yazılamazsa ilk değişiklikte yazılır */ }
+}
+
+function saveFrequentState() {
+  const dir = path.dirname(FREQUENT_FILE);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${FREQUENT_FILE}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(frequentState, null, 2), 'utf8');
+  try {
+    if (fs.existsSync(FREQUENT_FILE)) fs.copyFileSync(FREQUENT_FILE, `${FREQUENT_FILE}.bak`);
+  } catch { /* yedek alınamazsa yazmaya devam et */ }
+  fs.renameSync(tmp, FREQUENT_FILE);
+}
+
+function sortFrequent(items) {
+  return [...items].sort(
+    (a, b) =>
+      (b.useCount || 0) - (a.useCount || 0) ||
+      (a.sort ?? 0) - (b.sort ?? 0) ||
+      new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
+  );
+}
+
+function commitFrequent() {
+  saveFrequentState();
+  broadcast('changed');
 }
 
 // ---------- Yardımcılar ----------
@@ -234,6 +297,7 @@ function sanitizeState(current) {
     members: state.members.map(publicMember),
     markets: state.markets,
     items: state.items,
+    frequent: sortFrequent(frequentState.items),
     prices: Object.values(state.prices),
     settings: state.settings,
     currentMemberId: current ? current.id : null,
@@ -411,6 +475,40 @@ function requireOwner(member) {
   if (member.role !== 'owner') throw new HttpError(403, 'Bu işlem yalnızca aile kurucusu tarafından yapılabilir.');
 }
 
+function parseEntryTemplate(body) {
+  const name = cleanName(body.name, 'Ürün adı', 60);
+  const marketId = body.marketId || null;
+  if (marketId && !getMarket(marketId)) throw new HttpError(400, 'Seçilen market bulunamadı.');
+  const { quantityValue, quantityUnit } = cleanQuantity(body.quantityValue, body.quantityUnit);
+  return {
+    name,
+    quantityText: String(body.quantityText || '').trim().slice(0, 60),
+    note: String(body.note || '').trim().slice(0, 200),
+    quantityValue,
+    quantityUnit,
+    marketId,
+  };
+}
+
+/** Aynı isimli sık alınan varsa yeni kayıt açmaz, mevcut kaydı döner. */
+function addFrequentFromTemplate(tpl, createdBy) {
+  const existing = frequentState.items.find((e) => trLower(e.name) === trLower(tpl.name));
+  if (existing) return { entry: existing, created: false };
+  const maxSort = frequentState.items.reduce((m, e) => Math.max(m, e.sort ?? -1), -1);
+  const entry = {
+    id: uid(),
+    ...tpl,
+    useCount: 0,
+    lastUsedAt: null,
+    createdBy: createdBy || null,
+    createdAt: nowISO(),
+    sort: maxSort + 1,
+  };
+  frequentState.items.push(entry);
+  commitFrequent();
+  return { entry, created: true };
+}
+
 // ---------- API ----------
 
 async function handleApi(req, res, url) {
@@ -553,6 +651,71 @@ async function handleApi(req, res, url) {
   if (method === 'GET' && pathName === '/api/state') {
     maybePurgeAndBroadcast();
     return sendJson(res, 200, sanitizeState(me));
+  }
+
+  // Sık alınanlar (ayrı frequent.json dosyasında yaşar)
+  if (method === 'POST' && pathName === '/api/frequent') {
+    const body = await readBody(req);
+    const tpl = parseEntryTemplate(body);
+    const { entry, created } = addFrequentFromTemplate(tpl, me.id);
+    return sendJson(res, created ? 201 : 200, { entry, alreadyExisted: !created });
+  }
+
+  const frequentFromItemMatch = pathName.match(/^\/api\/frequent\/from-item\/([^/]+)$/);
+  if (method === 'POST' && frequentFromItemMatch) {
+    const src = state.items.find((i) => i.id === frequentFromItemMatch[1]);
+    if (!src) throw new HttpError(404, 'Ürün bulunamadı.');
+    await readBody(req).catch(() => ({}));
+    const { entry, created } = addFrequentFromTemplate(
+      {
+        name: src.name,
+        quantityText: src.quantityText || '',
+        note: src.note || '',
+        quantityValue: src.quantityValue ?? null,
+        quantityUnit: src.quantityUnit || null,
+        marketId: src.marketId || null,
+      },
+      me.id,
+    );
+    return sendJson(res, created ? 201 : 200, { entry, alreadyExisted: !created });
+  }
+
+  const frequentAddMatch = pathName.match(/^\/api\/frequent\/([^/]+)\/add$/);
+  if (method === 'POST' && frequentAddMatch) {
+    const entry = frequentState.items.find((e) => e.id === frequentAddMatch[1]);
+    if (!entry) throw new HttpError(404, 'Sık alınan bulunamadı.');
+    await readBody(req).catch(() => ({}));
+    const item = {
+      id: uid(),
+      name: entry.name,
+      quantityText: entry.quantityText || '',
+      note: entry.note || '',
+      quantityValue: entry.quantityValue ?? null,
+      quantityUnit: entry.quantityUnit || null,
+      marketId: entry.marketId || null,
+      status: 'active',
+      addedBy: me.id,
+      addedAt: nowISO(),
+      boughtBy: null,
+      boughtAt: null,
+      priceCents: null,
+    };
+    state.items.push(item);
+    entry.useCount = (entry.useCount || 0) + 1;
+    entry.lastUsedAt = item.addedAt;
+    saveState();
+    saveFrequentState();
+    broadcast('changed');
+    return sendJson(res, 201, { item, entry });
+  }
+
+  const frequentMatch = pathName.match(/^\/api\/frequent\/([^/]+)$/);
+  if (method === 'DELETE' && frequentMatch) {
+    const before = frequentState.items.length;
+    frequentState.items = frequentState.items.filter((e) => e.id !== frequentMatch[1]);
+    if (frequentState.items.length === before) throw new HttpError(404, 'Sık alınan bulunamadı.');
+    commitFrequent();
+    return sendJson(res, 200, { ok: true });
   }
 
   // Marketler
@@ -854,5 +1017,6 @@ module.exports = {
   priceKeyFor,
   hashPin,
   verifyPin,
+  sortFrequent,
   server,
 };
