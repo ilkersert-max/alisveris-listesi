@@ -87,11 +87,11 @@ test('fiyat kaydı: birim fiyat hesaplanır, geri alınca kayıt silinir', () =>
   assert.equal(Object.keys(s.prices).length, 0);
 });
 
-test('sortFrequent: çok kullanılan üstte, eşitlikte ekleme sırası korunur', () => {
+test('sortFrequent: ekleme sırası korunur; hiç kullanılmayan kayıt geriye düşmez/silinmez', () => {
   const sorted = sortFrequent([
-    { id: 'a', useCount: 2, sort: 2, createdAt: '2026-01-03T00:00:00Z' },
-    { id: 'b', useCount: 5, sort: 0, createdAt: '2026-01-01T00:00:00Z' },
-    { id: 'c', useCount: 2, sort: 1, createdAt: '2026-01-02T00:00:00Z' },
+    { id: 'a', useCount: 99, sort: 2, createdAt: '2026-01-03T00:00:00Z' },
+    { id: 'b', useCount: 0, sort: 0, createdAt: '2026-01-01T00:00:00Z' }, // örn. uğranmayan marketin ürünü
+    { id: 'c', useCount: 0, sort: 1, createdAt: '2026-01-02T00:00:00Z' },
   ]);
   assert.deepEqual(sorted.map((e) => e.id), ['b', 'c', 'a']);
 });

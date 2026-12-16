@@ -132,9 +132,10 @@ function saveFrequentState() {
 }
 
 function sortFrequent(items) {
+  // Ekleme sırası korunur: uzun süre alınmayan (örn. markete uğranmayan) sık alınan
+  // geriye düşmez ve asla otomatik silinmez; yalnızca elle × ile çıkarılır.
   return [...items].sort(
     (a, b) =>
-      (b.useCount || 0) - (a.useCount || 0) ||
       (a.sort ?? 0) - (b.sort ?? 0) ||
       new Date(a.createdAt || 0) - new Date(b.createdAt || 0),
   );

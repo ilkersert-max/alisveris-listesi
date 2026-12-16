@@ -1,23 +1,24 @@
 /* ============================================================
-   Aile Alışveriş Listesi — "Editoryal Pazar" tasarım sistemi
-   İlham: ödüllü editoryal/brand sistemleri (awesome-design-md,
-   Behance vitrinleri). Kendi token seti; marka kopyası yok.
-   60 kemik zemin · 30 mürekkep · 10 persimon vurgu.
+   Aile Alışveriş Listesi — "Manav / Market Broşürü" tema
+   Tente şeritleri, fiyat etiketi çipleri, promosyon kırmızısı,
+   taze yeşil tabela ve sarı vurgu. Kendi token seti.
+   60 sıcak raf kâğıdı · 30 koyu yeşil tabela · 10 promo kırmızısı
    ============================================================ */
 
 :root {
-  --bg: #f5f0e6;
-  --surface: #fffdf6;
-  --surface-2: #ece2cd;
-  --ink: #16241d;
-  --ink-2: #3c4f45;
-  --muted: #55665a;
-  --line: rgba(22, 36, 29, .16);
-  --accent: #e8490f;
-  --accent-ink: #b23a08;
-  --accent-soft: #fde9e0;
-  --leaf: #17745a;
-  --lime-soft: #efe9be;
+  --bg: #fff4e0;
+  --surface: #fffdf4;
+  --surface-2: #fbeed3;
+  --ink: #173f2c;
+  --ink-2: #39503f;
+  --muted: #5f7263;
+  --line: rgba(23, 63, 44, .18);
+  --accent: #e23a2e;
+  --accent-ink: #b72a1f;
+  --accent-soft: #ffe3dc;
+  --leaf: #1e9e57;
+  --lime-soft: #ffe49a;
+  --yellow: #ffc531;
   --danger: #b42318;
   --danger-soft: #fdecea;
   --radius: 18px;
@@ -35,7 +36,9 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0;
   font-family: var(--font-display);
-  background: var(--bg);
+  background-color: var(--bg);
+  background-image: radial-gradient(rgba(23, 63, 44, .07) 1px, transparent 1.3px);
+  background-size: 22px 22px;
   color: var(--ink);
   line-height: 1.45;
   overflow-x: clip;
@@ -240,6 +243,7 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   text-transform: uppercase;
   line-height: .95;
   max-width: 11ch;
+  text-shadow: .045em .045em 0 var(--yellow);
 }
 .auth-brand p { color: var(--muted); font-size: 1.02rem; max-width: 36ch; }
 
@@ -319,10 +323,15 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   align-items: center;
   justify-content: space-between;
   gap: .8rem;
-  padding: .65rem 1rem;
-  background: rgba(245, 240, 230, .92);
-  backdrop-filter: blur(8px);
-  border-bottom: 1px solid var(--line);
+  padding: .65rem 1rem calc(.65rem + 8px);
+  color: var(--bg);
+  background-color: var(--ink);
+  /* Manav tentesi şeridi */
+  background-image: repeating-linear-gradient(90deg, var(--accent) 0 22px, #fff4e0 22px 44px);
+  background-size: 100% 8px;
+  background-position: bottom;
+  background-repeat: no-repeat;
+  box-shadow: 0 6px 18px rgba(23, 63, 44, .18);
 }
 .brand { display: flex; align-items: center; gap: .65rem; min-width: 0; }
 .brand-title {
@@ -336,21 +345,26 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
 .brand-sub {
   margin: 0;
   font-size: .8rem;
-  color: var(--muted);
+  color: rgba(255, 244, 224, .72);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 34vw;
 }
 .header-user { display: flex; align-items: center; gap: .35rem; flex: none; }
-.header-user .btn.ghost { border: 1.5px solid var(--line); background: var(--surface); }
+.header-user .btn.ghost {
+  border: 1.5px solid rgba(255, 244, 224, .45);
+  background: transparent;
+  color: var(--bg);
+}
+.header-user .btn.ghost:hover { background: rgba(255, 244, 224, .14); }
 .member-chip {
   display: inline-flex;
   align-items: center;
   gap: .4rem;
   font-weight: 800;
   font-size: .92rem;
-  background: var(--ink);
+  background: rgba(255, 244, 224, .16);
   color: var(--bg);
   border-radius: 999px;
   padding: .28rem .75rem .28rem .34rem;
@@ -391,7 +405,7 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   transition: background .15s var(--ease), color .15s, transform .12s var(--ease);
 }
 .nav-btn:active { transform: scale(.95); }
-.nav-btn.active { background: var(--bg); color: var(--ink); }
+.nav-btn.active { background: var(--yellow); color: var(--ink); }
 .nav-btn svg { width: 21px; height: 21px; }
 .nav-badge {
   position: absolute;
@@ -423,6 +437,7 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   font-weight: 900;
   text-transform: uppercase;
   margin-bottom: .15rem;
+  text-shadow: .045em .045em 0 var(--yellow);
 }
 #listSubtitle { color: var(--muted); margin: 0; }
 .view > h2 {
@@ -451,58 +466,99 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
 }
 .frequent-count { font-family: var(--font-mono); font-size: .78rem; color: var(--accent-ink); font-weight: 700; }
 .frequent-chips {
-  display: flex;
-  gap: .65rem;
-  overflow-x: auto;
-  padding: .55rem .15rem .8rem;
-  scroll-snap-type: x proximity;
-  scrollbar-width: none;
+  /* Kompakt ızgara: telefonda 3, 640px+ ekranda 6 sütun; en fazla 3 satır gösterilir */
+  --freq-row-h: 50px;
+  --freq-gap: .5rem;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--freq-gap);
+  max-height: calc(var(--freq-row-h) * 3 + var(--freq-gap) * 2 + 1.3rem);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: .55rem .15rem .75rem;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(22, 36, 29, .35) transparent;
 }
-.frequent-chips::-webkit-scrollbar { display: none; }
 .freq-chip {
-  flex: none;
-  scroll-snap-align: start;
   display: inline-flex;
   align-items: stretch;
-  background: var(--surface);
+  height: var(--freq-row-h);
+  min-width: 0;
+  background: var(--lime-soft);
   border: 1.5px solid var(--ink);
-  border-radius: 999px;
-  box-shadow: 3px 3px 0 var(--ink);
-  transform: rotate(-1.1deg);
-  transition: transform .16s var(--ease), box-shadow .16s var(--ease);
+  border-radius: 12px;
+  box-shadow: 2px 2px 0 var(--ink);
+  overflow: hidden;
+  transition: transform .15s var(--ease), box-shadow .15s var(--ease);
 }
-.freq-chip:nth-child(even) { transform: rotate(1.3deg); }
-.freq-chip:hover, .freq-chip:focus-within { transform: rotate(0) translateY(-1px); box-shadow: 4px 5px 0 var(--ink); }
+.freq-chip:hover, .freq-chip:focus-within { transform: translateY(-1px); box-shadow: 3px 4px 0 var(--ink); }
 .freq-main {
+  flex: 1;
+  min-width: 0;
   display: inline-flex;
   align-items: center;
-  gap: .45rem;
-  min-height: 52px;
-  padding: .5rem .35rem .5rem .95rem;
+  gap: .35rem;
+  min-height: 0;
+  padding: .35rem .25rem .35rem .55rem;
   border: none;
   background: transparent;
   cursor: pointer;
   font-weight: 850;
-  font-size: 1.02rem;
+  font-size: .85rem;
   white-space: nowrap;
+  overflow: hidden;
 }
 .freq-main:active { transform: scale(.96); }
-.freq-main small { font-weight: 650; font-size: .8rem; color: var(--muted); }
+.freq-main small { display: none; font-weight: 650; font-size: .74rem; color: var(--muted); }
+.freq-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .freq-del {
-  width: 46px;
-  min-height: 52px;
+  width: 34px;
+  flex: none;
+  min-height: 0;
   border: none;
   border-left: 1.5px dashed rgba(22, 36, 29, .35);
   background: transparent;
   cursor: pointer;
   color: var(--muted);
-  font-size: 1.15rem;
+  font-size: 1.05rem;
   line-height: 1;
-  border-radius: 0 999px 999px 0;
+  border-radius: 0 12px 12px 0;
 }
 .freq-del:hover { color: var(--accent-ink); background: var(--accent-soft); }
-.freq-star { color: var(--accent); display: inline-flex; }
+.freq-star { color: var(--accent); display: inline-flex; flex: none; }
+.freq-star svg { width: 12px; height: 12px; }
+/* Fiyat etiketi deliği (geniş ekranda gösterilir) */
+.freq-main::before {
+  display: none;
+  content: "";
+  width: 9px;
+  height: 9px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 1.5px solid var(--ink);
+}
 .freq-note { margin-top: .1rem; }
+
+@media (min-width: 640px) {
+  .frequent-chips { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .freq-main { font-size: .88rem; }
+  .freq-del { width: 36px; }
+}
+
+@media (min-width: 1100px) {
+  .freq-main { font-size: .92rem; padding-left: .7rem; }
+  .freq-main::before { display: block; }
+  .freq-star svg { width: 14px; height: 14px; }
+  .freq-del { width: 40px; }
+  /* Miktar bilgisi çipte gösterilmez; isim öncelikli ve tam görünür */
+}
 
 /* ---------- Hızlı ekleme (koyu mürekkep paneli) ---------- */
 
@@ -512,8 +568,13 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   color: var(--bg);
   border-radius: 24px;
   box-shadow: 8px 8px 0 var(--accent);
-  padding: 1.15rem;
+  padding: 1.15rem 1.15rem 2.7rem;
   margin-bottom: 1.1rem;
+  /* Barkod şeridi */
+  background-image: repeating-linear-gradient(90deg, var(--bg) 0 2px, transparent 2px 5px, var(--bg) 5px 6px, transparent 6px 11px, var(--bg) 11px 14px, transparent 14px 18px);
+  background-size: 176px 24px;
+  background-position: right 18px bottom 12px;
+  background-repeat: no-repeat;
 }
 .quick-add-row {
   display: grid;
@@ -573,7 +634,11 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   font-size: clamp(1.25rem, 4vw, 1.6rem);
   font-weight: 900;
   text-transform: uppercase;
-  margin: 1.4rem 0 .3rem;
+  margin: 1.4rem 0 .45rem;
+  padding-bottom: .3rem;
+  border-bottom: 4px solid var(--accent);
+  width: fit-content;
+  max-width: 100%;
 }
 .group-title .count {
   font-family: var(--font-mono);
@@ -597,18 +662,23 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
 .item-row.is-bought::after {
   content: "ALINDI";
   position: absolute;
-  right: 70px;
-  top: 12px;
-  transform: rotate(-4deg);
-  border: 2px solid var(--accent);
+  right: 68px;
+  top: 4px;
+  width: 58px;
+  height: 58px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transform: rotate(-9deg);
+  border: 2.5px solid var(--accent);
+  border-radius: 50%;
+  background: rgba(255, 253, 244, .72);
   color: var(--accent-ink);
-  padding: 1px 7px;
-  border-radius: 7px;
   font-family: var(--font-mono);
-  font-size: .66rem;
-  font-weight: 700;
-  letter-spacing: .12em;
-  opacity: .9;
+  font-size: .62rem;
+  font-weight: 800;
+  letter-spacing: .06em;
+  opacity: .88;
   pointer-events: none;
 }
 #historyItems .item-row::after { display: none; }
@@ -684,6 +754,18 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
   transition: transform .16s var(--ease);
 }
 .market-card:hover { transform: translateY(-3px); }
+/* Fiyat etiketi deliği */
+.market-card::before {
+  content: "";
+  position: absolute;
+  top: -10px;
+  left: 16px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--bg);
+  border: 2px solid var(--ink);
+}
 .market-card h3 { font-size: 1.5rem; font-weight: 900; text-transform: uppercase; }
 .market-stats { display: flex; gap: 1.4rem; margin: .3rem 0 .9rem; }
 .market-stats .num {
@@ -714,10 +796,12 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
 .stats-grid {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
+  background: var(--surface);
   border-top: 2px solid var(--ink);
-  border-bottom: 2px solid var(--ink);
-  padding: 1rem 0;
+  padding: 1rem 0 1.4rem;
   margin-bottom: 1.4rem;
+  /* Fiş alt kenarı (dişli) */
+  clip-path: polygon(0 0, 100% 0, 100% calc(100% - 7px), 97.5% 100%, 95% calc(100% - 7px), 92.5% 100%, 90% calc(100% - 7px), 87.5% 100%, 85% calc(100% - 7px), 82.5% 100%, 80% calc(100% - 7px), 77.5% 100%, 75% calc(100% - 7px), 72.5% 100%, 70% calc(100% - 7px), 67.5% 100%, 65% calc(100% - 7px), 62.5% 100%, 60% calc(100% - 7px), 57.5% 100%, 55% calc(100% - 7px), 52.5% 100%, 50% calc(100% - 7px), 47.5% 100%, 45% calc(100% - 7px), 42.5% 100%, 40% calc(100% - 7px), 37.5% 100%, 35% calc(100% - 7px), 32.5% 100%, 30% calc(100% - 7px), 27.5% 100%, 25% calc(100% - 7px), 22.5% 100%, 20% calc(100% - 7px), 17.5% 100%, 15% calc(100% - 7px), 12.5% 100%, 10% calc(100% - 7px), 7.5% 100%, 5% calc(100% - 7px), 2.5% 100%, 0 calc(100% - 7px));
 }
 .stat-card { padding: 0 1rem; border-left: 1px solid var(--line); }
 .stat-card:first-child { border-left: none; padding-left: 0; }
@@ -999,9 +1083,14 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
     bottom: 0;
     width: 88px;
     z-index: 40;
-    background: var(--ink);
+    background-color: var(--ink);
+    /* Manav tentesi şeridi (üstte) */
+    background-image: repeating-linear-gradient(90deg, var(--accent) 0 22px, #fff4e0 22px 44px);
+    background-size: 100% 8px;
+    background-position: top;
+    background-repeat: no-repeat;
     color: var(--bg);
-    padding: 1.1rem .7rem calc(.9rem + env(safe-area-inset-bottom));
+    padding: calc(1.1rem + 8px) .7rem calc(.9rem + env(safe-area-inset-bottom));
     overflow-y: auto;
   }
   .app-header { display: contents; }
@@ -1033,7 +1122,7 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
     color: rgba(245, 240, 230, .75);
   }
   .nav-btn:hover { color: var(--bg); }
-  .nav-btn.active { background: var(--bg); color: var(--ink); }
+  .nav-btn.active { background: var(--yellow); color: var(--ink); }
   .nav-badge { top: 4px; right: 8px; }
 
   .header-user {

@@ -382,7 +382,7 @@ function renderFrequent() {
       return `
         <span class="freq-chip" title="${esc(entry.name)}">
           <button type="button" class="freq-main" data-action="add-frequent" data-id="${esc(entry.id)}" aria-label="${esc(entry.name)} listeye ekle">
-            <span class="freq-star">${ICONS.star}</span>${esc(entry.name)}${sub ? `<small>${esc(sub)}</small>` : ''}
+            <span class="freq-star">${ICONS.star}</span><span class="freq-name">${esc(entry.name)}</span>${sub ? `<small>${esc(sub)}</small>` : ''}
           </button>
           <button type="button" class="freq-del" data-action="delete-frequent" data-id="${esc(entry.id)}" aria-label="${esc(entry.name)} sık alınanlardan çıkar" title="Sık alınanlardan çıkar">×</button>
         </span>`;
