@@ -1,6 +1,6 @@
 /* Aile Alışveriş Listesi — basit PWA service worker.
    Uygulama kabuğu önbelleklenir; API istekleri her zaman ağdan gider. */
-const CACHE = 'alisveris-listesi-v2';
+const CACHE = 'alisveris-listesi-v3';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -13,6 +13,38 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim()),
+  );
+});
+
+/* Web Push: bildirim geldiğinde göster, tıklanınca uygulamayı aç/odakla */
+self.addEventListener('push', (event) => {
+  let data = { title: 'Alışveriş Listesi', body: 'Yeni bir hareket var.' };
+  try {
+    if (event.data) data = { ...data, ...event.data.json() };
+  } catch { /* metin yükü yok sayılır */ }
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: '/icon.svg',
+      badge: '/icon.svg',
+      tag: data.tag || 'alisveris-listesi',
+      data: { url: data.url || '/' },
+    }),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = (event.notification.data && event.notification.data.url) || '/';
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      for (const client of clients) {
+        if ('focus' in client) {
+          return client.focus().then(() => client.navigate && client.navigate(url));
+        }
+      }
+      return self.clients.openWindow(url);
+    }),
   );
 });
 

@@ -1429,3 +1429,5 @@ label input, label select { margin-top: .35rem; font-weight: 400; text-transform
 /* Masaüstü liste ızgarasında seçici tam genişlikte, ürünler bir satır aşağıda başlar */
 #view-list .list-switcher { grid-column: 1 / -1; }
 #view-list #itemsContainer { grid-row: 4 / 6; }
+
+.push-actions { display: flex; gap: .55rem; flex-wrap: wrap; margin-top: .7rem; }

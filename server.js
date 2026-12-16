@@ -11,6 +11,10 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
+// Web Push (VAPID) — paket kurulu değilse bildirim özellikleri zarifçe kapanır
+let webpush = null;
+try { webpush = require('web-push'); } catch { webpush = null; }
+
 const PORT = Number(process.env.PORT || 3000);
 const HOST = process.env.HOST || '0.0.0.0';
 const DATA_FILE = process.env.DATA_FILE || path.join(__dirname, 'data.json');
@@ -50,6 +54,8 @@ function freshState() {
     items: [],
     prices: {},
     monthly: {},
+    pushSubscriptions: [],
+    _vapid: null,
     settings: { boughtRetentionDays: 7 },
     _secret: crypto.randomBytes(32).toString('hex'),
   };
@@ -63,6 +69,7 @@ function normalizeLoaded(raw) {
   s.markets = Array.isArray(raw.markets) ? raw.markets : [];
   s.items = Array.isArray(raw.items) ? raw.items : [];
   s.prices = raw.prices && typeof raw.prices === 'object' ? raw.prices : {};
+  s.pushSubscriptions = Array.isArray(raw.pushSubscriptions) ? raw.pushSubscriptions : [];
   // Çoklu liste geçişi: liste yoksa varsayılan liste oluşur, ürünler ona atanır
   if (s.family && !s.lists.length) {
     s.lists = [{
@@ -508,6 +515,63 @@ function commit() {
   broadcast('changed');
 }
 
+// ---------- Push bildirimleri (Web Push / VAPID, ücretsiz) ----------
+
+function ensureVapidKeys() {
+  if (!webpush) return null;
+  if (!state._vapid?.publicKey || !state._vapid?.privateKey) {
+    const keys = webpush.generateVAPIDKeys();
+    state._vapid = { publicKey: keys.publicKey, privateKey: keys.privateKey };
+    saveState();
+  }
+  webpush.setVapidDetails('mailto:alisveris@example.com', state._vapid.publicKey, state._vapid.privateKey);
+  return state._vapid;
+}
+
+async function sendPushOne(sub, payload) {
+  try {
+    await webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, payload, { TTL: 3600 });
+    return true;
+  } catch (err) {
+    if (err.statusCode === 404 || err.statusCode === 410) {
+      state.pushSubscriptions = (state.pushSubscriptions || []).filter((s) => s.endpoint !== sub.endpoint);
+      saveState();
+    } else {
+      console.warn('Push gönderilemedi:', err.statusCode || err.message);
+    }
+    return false;
+  }
+}
+
+function notifyPush(actorMemberId, title, body, url = '/') {
+  if (!webpush || !(state.pushSubscriptions || []).length) return;
+  if (!ensureVapidKeys()) return;
+  const payload = JSON.stringify({ title, body, url });
+  for (const sub of state.pushSubscriptions.filter((s) => s.memberId !== actorMemberId)) {
+    void sendPushOne(sub, payload); // ateşle-unut: hata asıl işlemi etkilemez
+  }
+}
+
+function notifyItemAdded(item, actorMemberId) {
+  const market = getMarket(item.marketId);
+  notifyPush(actorMemberId, 'Yeni ürün eklendi', `${item.name}${market ? ` · ${market.name}` : ''} listeye eklendi.`);
+}
+
+function notifyItemBought(item, actorMemberId) {
+  const scope = state.items.filter((i) => (i.listId || activeListIdOf(state)) === item.listId);
+  const done = scope.length > 0 && scope.every((i) => i.status === 'bought');
+  if (done) {
+    const list = getList(item.listId);
+    notifyPush(actorMemberId, 'Liste tamamlandı', `${list?.name || 'Liste'} listesindeki tüm ürünler alındı.`);
+  } else {
+    notifyPush(actorMemberId, 'Ürün alındı', `${item.name} alındı.`);
+  }
+}
+
+function notifyListActivated(list, actorMemberId, title = 'Aktif liste değişti') {
+  notifyPush(actorMemberId, title, `"${list.name}" artık aktif liste.`);
+}
+
 // ---------- HTTP yardımcıları ----------
 
 const MIME = {
@@ -760,6 +824,58 @@ async function handleApi(req, res, url) {
   // --- Geri kalanı giriş ister ---
   const me = requireAuth(req);
 
+  // Push abonelikleri
+  if (method === 'GET' && pathName === '/api/push/vapid-public-key') {
+    if (!webpush) throw new HttpError(503, 'Bildirim servisi kurulu değil. Sunucuda "npm install" çalıştırın.');
+    const keys = ensureVapidKeys();
+    return sendJson(res, 200, { publicKey: keys.publicKey });
+  }
+
+  if (method === 'POST' && pathName === '/api/push/subscribe') {
+    const body = await readBody(req);
+    const endpoint = String(body.endpoint || '');
+    const p256dh = String(body.keys?.p256dh || '');
+    const auth = String(body.keys?.auth || '');
+    if (!endpoint.startsWith('https://') || endpoint.length > 2048 || p256dh.length < 10 || auth.length < 10) {
+      throw new HttpError(400, 'Geçersiz push aboneliği.');
+    }
+    if (!Array.isArray(state.pushSubscriptions)) state.pushSubscriptions = [];
+    const existing = state.pushSubscriptions.find((s) => s.endpoint === endpoint);
+    if (existing) {
+      existing.memberId = me.id;
+      existing.keys = { p256dh, auth };
+    } else {
+      state.pushSubscriptions.push({
+        id: uid(),
+        memberId: me.id,
+        endpoint,
+        keys: { p256dh, auth },
+        createdAt: nowISO(),
+      });
+    }
+    saveState();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (method === 'POST' && pathName === '/api/push/unsubscribe') {
+    const body = await readBody(req);
+    const endpoint = String(body.endpoint || '');
+    const before = (state.pushSubscriptions || []).length;
+    state.pushSubscriptions = (state.pushSubscriptions || []).filter((s) => !(s.endpoint === endpoint && s.memberId === me.id));
+    if (state.pushSubscriptions.length !== before) saveState();
+    return sendJson(res, 200, { ok: true });
+  }
+
+  if (method === 'POST' && pathName === '/api/push/test') {
+    await readBody(req).catch(() => ({}));
+    if (!webpush) throw new HttpError(503, 'Bildirim servisi kurulu değil. Sunucuda "npm install" çalıştırın.');
+    ensureVapidKeys();
+    const mine = (state.pushSubscriptions || []).filter((s) => s.memberId === me.id);
+    const payload = JSON.stringify({ title: 'Test bildirimi', body: 'Bildirimler çalışıyor ✓', url: '/' });
+    const results = await Promise.all(mine.map((s) => sendPushOne(s, payload)));
+    return sendJson(res, 200, { sent: results.filter(Boolean).length, failed: results.length - results.filter(Boolean).length });
+  }
+
   if (method === 'GET' && pathName === '/api/state') {
     maybePurgeAndBroadcast();
     return sendJson(res, 200, sanitizeState(me));
@@ -780,6 +896,7 @@ async function handleApi(req, res, url) {
     state.lists.push(list);
     state.family.activeListId = list.id; // yeni liste hemen aktif olur
     commit();
+    notifyListActivated(list, me.id, 'Yeni liste aktif');
     return sendJson(res, 201, { list, activeListId: list.id });
   }
 
@@ -793,6 +910,7 @@ async function handleApi(req, res, url) {
       await readBody(req).catch(() => ({}));
       state.family.activeListId = list.id;
       commit();
+      notifyListActivated(list, me.id);
       return sendJson(res, 200, { list, activeListId: list.id });
     }
 
@@ -872,6 +990,7 @@ async function handleApi(req, res, url) {
     saveState();
     saveFrequentState();
     broadcast('changed');
+    notifyItemAdded(item, me.id);
     return sendJson(res, 201, { item, entry });
   }
 
@@ -944,6 +1063,7 @@ async function handleApi(req, res, url) {
     };
     state.items.push(item);
     commit();
+    notifyItemAdded(item, me.id);
     return sendJson(res, 201, { item });
   }
 
@@ -996,6 +1116,7 @@ async function handleApi(req, res, url) {
       recordPrice(state, item);
       applyMonthlyBuy(state, item);
       commit();
+      notifyItemBought(item, me.id);
       return sendJson(res, 200, { item });
     }
 

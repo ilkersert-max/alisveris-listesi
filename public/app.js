@@ -722,8 +722,106 @@ function renderMonthly() {
     .join('');
 }
 
+function urlBase64ToUint8Array(base64String) {
+  const padding = '='.repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const raw = window.atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+  return output;
+}
+
+async function renderPushSettings() {
+  const wrap = $('#pushSettings');
+  if (!wrap || !state) return;
+  if (wrap.contains(document.activeElement)) return;
+
+  const supported = 'Notification' in window && 'PushManager' in window && 'serviceWorker' in navigator;
+  if (!supported || !window.isSecureContext) {
+    const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent || '');
+    wrap.innerHTML = `<p class="muted">Bu cihazda push bildirimi kullanılamıyor.${!window.isSecureContext ? ' Bildirimler için uygulamanın <strong>https://</strong> adresinden veya <strong>localhost</strong> üzerinden açılması gerekir.' : ''}${isIOS ? " iPhone/iPad'de önce uygulamayı ana ekrana ekleyin." : ''}</p>`;
+    return;
+  }
+
+  let existing = null;
+  try {
+    const registration = await navigator.serviceWorker.ready;
+    existing = await registration.pushManager.getSubscription().catch(() => null);
+  } catch { /* abonelik kontrol edilemedi */ }
+  if (wrap.contains(document.activeElement)) return;
+
+  if (Notification.permission === 'denied') {
+    wrap.innerHTML = '<p class="muted">Bildirim izni reddedilmiş. Tarayıcı site ayarlarından izin verip sayfayı yenileyin.</p>';
+    return;
+  }
+
+  wrap.innerHTML = `
+    <p class="muted">Başkasının eklediği/alığı ürünler, tamamlanan listeler ve aktif liste değişiklikleri için anında bildirim alın.</p>
+    <div class="push-actions">
+      ${existing
+        ? '<button type="button" class="btn" id="pushTestBtn">Test Bildirimi</button><button type="button" class="btn danger" id="pushDisableBtn">Bildirimleri Kapat</button>'
+        : '<button type="button" class="btn primary" id="pushEnableBtn">Bildirimleri Aç</button>'}
+    </div>
+    ${existing ? '<p class="hint">Bu cihazda bildirimler açık.</p>' : ''}`;
+
+  const enableBtn = $('#pushEnableBtn');
+  if (enableBtn) {
+    enableBtn.addEventListener('click', async () => {
+      try {
+        const permission = await Notification.requestPermission();
+        if (permission !== 'granted') {
+          toast('Bildirim izni verilmedi.', 'error');
+          await renderPushSettings();
+          return;
+        }
+        const { publicKey } = await api('/api/push/vapid-public-key');
+        const registration = await navigator.serviceWorker.ready;
+        const sub = await registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: urlBase64ToUint8Array(publicKey),
+        });
+        await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+        toast('Bildirimler açıldı.');
+      } catch (err) {
+        toast(err.message || 'Bildirimler açılamadı.', 'error');
+      }
+      await renderPushSettings();
+    });
+  }
+
+  const testBtn = $('#pushTestBtn');
+  if (testBtn) {
+    testBtn.addEventListener('click', async () => {
+      try {
+        const res = await api('/api/push/test', { method: 'POST', body: {} });
+        toast(
+          res.sent ? `Test bildirimi gönderildi (${res.sent} cihaza).` : 'Test bildirimi gönderilemedi. İzni ve cihazı kontrol edin.',
+          res.sent ? '' : 'error',
+        );
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  const disableBtn = $('#pushDisableBtn');
+  if (disableBtn) {
+    disableBtn.addEventListener('click', async () => {
+      try {
+        const registration = await navigator.serviceWorker.ready;
+        const sub = await registration.pushManager.getSubscription();
+        if (sub) {
+          await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
+          await sub.unsubscribe();
+        }
+        toast('Bildirimler kapatıldı.');
+      } catch (err) { toast(err.message, 'error'); }
+      await renderPushSettings();
+    });
+  }
+}
+
 function renderSettings() {
   if (!state) return;
+  void renderPushSettings();
   const m = me();
   const family = state.family;
 

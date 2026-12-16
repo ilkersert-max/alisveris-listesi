@@ -533,3 +533,41 @@ test('elle temizlik alınanları siler ama fiyat özetlerini korur', async () =>
   const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
   assert.ok(st.json.monthly[monthKey] && st.json.monthly[monthKey].totalCents > 0, 'aylık toplam temizlikten sonra da durmalı');
 });
+
+test('push: VAPID anahtarı, abonelik kaydı durumu sızdırmaz, test bildirimi sayacı', async (t) => {
+  const noAuth = await req('/api/push/vapid-public-key');
+  assert.equal(noAuth.status, 401);
+
+  const keyRes = await req('/api/push/vapid-public-key', { cookie: ownerCookie });
+  if (keyRes.status === 503) {
+    t.skip('web-push paketi kurulu değil (npm install gerekli); zarif düşüş doğrulandı');
+    return;
+  }
+  assert.equal(keyRes.status, 200, JSON.stringify(keyRes.json));
+  assert.ok(typeof keyRes.json.publicKey === 'string' && keyRes.json.publicKey.length >= 80);
+
+  const bad = await req('/api/push/subscribe', {
+    method: 'POST', cookie: ownerCookie,
+    body: { endpoint: 'http://insecure.example.com/x', keys: { p256dh: 'x', auth: 'y' } },
+  });
+  assert.equal(bad.status, 400);
+
+  const fake = {
+    endpoint: 'https://push.example.com/sub/test1',
+    keys: { p256dh: 'B'.repeat(87), auth: 'A'.repeat(22) },
+  };
+  const sub = await req('/api/push/subscribe', { method: 'POST', cookie: ownerCookie, body: fake });
+  assert.equal(sub.status, 200, JSON.stringify(sub.json));
+
+  const st = await req('/api/state', { cookie: ownerCookie });
+  assert.equal(st.json.pushSubscriptions, undefined, 'abonelikler /state yanıtına sızmamalı');
+
+  const tested = await req('/api/push/test', { method: 'POST', cookie: ownerCookie, body: {} });
+  assert.equal(tested.status, 200);
+  assert.equal(tested.json.sent + tested.json.failed, 1);
+
+  const unsub = await req('/api/push/unsubscribe', { method: 'POST', cookie: ownerCookie, body: { endpoint: fake.endpoint } });
+  assert.equal(unsub.status, 200);
+  const tested2 = await req('/api/push/test', { method: 'POST', cookie: ownerCookie, body: {} });
+  assert.equal(tested2.json.sent + tested2.json.failed, 0);
+});

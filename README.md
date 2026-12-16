@@ -6,6 +6,7 @@ Telefon ve bilgisayardan ortak kullanılan, web tabanlı aile alışveriş liste
 - **Canlı senkron:** biri ekleyince / alınca herkesin ekranı anında güncellenir (SSE). Ekleyen ve alan kişi görünür.
 - **Sık Alınanlar:** ayrı `frequent.json` dosyasında tutulur (hazır örnekler: Ekmek, Süt, Kahve). Ürün eklerken "sık alınanlara da ekle" işaretlenebilir veya ürün detayından **"Sık'a Ekle"**ye basılabilir; sık alınan çiplerine dokununca ürün tek seferde listeye eklenir. Sık alınanlar **kendiliğinden silinmez** ve ekleme sırasıyla görünür — uzun süre alınmayan (örn. o markete uğranmayan) kayıtlar da korunur, yalnızca × ile elle çıkarılır. Liste üzerinde telefonda 3, tablette/masaüstünde 6 sütun hâlinde en fazla 3 satır görünür; fazlası alanda kaydırılır.
 - **Çoklu Liste:** Bir aktif liste (örn. "Haftalık Alışveriş") ve yanında isimli ek listeler (örn. "Davet") tutulabilir. Liste seçici şeridinden geçiş yapılır; yeni liste hemen aktif olur. Aktif listedeki alışverişi herkes yapar; liste yönetimi (yeniden adlandırma/silme) oluşturana ve kurucuya aittir, aktif liste silinemez. Sık Alınanlar, fiyat karşılaştırma ve aylık toplamlar tüm listelerde ortaktır; aylık kartta liste kırılımı da gösterilir.
+- **Push Bildirimleri:** Web Push (VAPID) ile ücretsiz anında bildirim — başkasının eklediği/alığı ürünler, tamamlanan listeler ve aktif liste değişiklikleri. Bildirimi işlemin kendisi hariç diğer üyelere gider.
 - **Kişisel giriş:** isim seçimi + **opsiyonel PIN** (aile kurucusu ayardan açar/kapar).
 - **Fiyat karşılaştırma:** alınan ürünün fiyatı market bazında kaydedilir; aynı ürünün farklı marketlerdeki son fiyatları (varsa birim fiyatıyla) karşılaştırılır, en ucuz vurgulanır.
 - **Sade veri:** veritabanı yok — tüm veri tek küçük `data.json` dosyasında. Alınan ürünler varsayılan **7 gün** sonra otomatik silinir (ayarlanabilir), fiyat özetleri korunur.
@@ -14,7 +15,7 @@ Plan belgesi: [PLAN.md](PLAN.md)
 
 ## Hızlı başlangıç
 
-Gereksinim: [Node.js](https://nodejs.org/) 18+ (başka hiçbir paket gerekmez).
+Gereksinim: [Node.js](https://nodejs.org/) 18+. Push bildirimleri için bir kez `npm install` gerekir (tek bağımlılık: `web-push`); paket kurulmadan da uygulama çalışır, yalnızca bildirimler kapalı olur.
 
 ```bash
 node server.js
@@ -38,6 +39,16 @@ Uygulama `http://localhost:3000` adresinde açılır; veri `data/` klasöründek
 ## Telefona kurma (PWA)
 
 Arayüz PWA uyumludur (manifest + service worker). Telefonda siteyi açıp tarayıcı menüsünden **"Ana ekrana ekle"** derseniz uygulama ikonu gibi kullanılır.
+
+## Push Bildirimleri (ücretsiz)
+
+Ayarlar → **Bildirimler** kartından her cihaz kendi bildirimini açabilir. VAPID anahtarları sunucuda üretilir ve `data.json` içinde saklanır (bu dosyayı yedeklerken gizli tutun; anahtarlar değişirse cihazların yeniden abone olması gerekir). Abonelikler yine `data.json`'da tutulur, API durumu yanıtında dışarı verilmez.
+
+Önemli koşullar:
+
+- Push, tarayıcı güvenlik kuralı gereği **https://** adresi veya **localhost** üzerinden çalışır. Ev ağında düz `http://192.168.x.x:3000` adresiyle abonelik açılamaz; ev dışından erişim için Tailscale'in HTTPS sunumu gibi güvenli bir adres kullanın.
+- iPhone/iPad'de push yalnızca **ana ekrana eklenmiş** PWA'da çalışır (iOS 16.4+).
+- Docker kurulumunda bağımlılıklar imaj içinde kurulur (`npm ci`); elle çalıştırmada `npm install` yeterlidir.
 
 ## Aile dışındayken erişim
 
