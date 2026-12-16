@@ -49,6 +49,7 @@ Uygulama evdeki bir bilgisayarda/NAS'ta çalışırsa aile bireylerinin ev dış
 - **Yedek:** `data.json` dosyasını kopyalamanız yeterlidir. Geri yüklemek için dosyayı yerine koymanız yeter (uygulamayı yeniden başlatın). Bozuk ana dosya durumunda sunucu otomatik olarak `data.json.bak` yedeğine döner.
 - **Otomatik silme:** Alınan ürünler, Ayarlar → Kurucu ayarları'ndaki süre dolunca (varsayılan 7 gün) silinir. Süre 1/3/7/14/30 gün, "hemen" veya "otomatik silme yok" olarak ayarlanabilir; ayrıca **"Alınanları Şimdi Temizle"** düğmesi vardır. Bekleyen ürünler silinmez. Fiyat özetleri (ürün+market başına son 10 alım) ürünler silinse bile karşılaştırma için saklanır.
 - **PIN:** Ayarlardan açılıp kapatılabilir. Açıkken PIN'li üyelerden PIN istenir; PIN'siz üye ilk girişte PIN belirler. Kurucu, üyelerin PIN'ini sıfırlayabilir.
+- **PIN unutulursa (kurucu kurtarma):** PIN sıfırlama yalnızca kurucu oturumuyla yapılabildiği için kurucu PIN'ini unutursa sunucuyu durdurup `data.json` dosyasını bir metin düzenleyiciyle açın: `family.pinRequired` değerini `false` yapın (veya ilgili üyenin `pinHash` alanını silin), kaydedip sunucuyu yeniden başlatın. Aynı dosyadaki `family.inviteCode` herkesin oturumu kapalıyken giriş için gereken davet kodudur — bu dosyayı aileyle paylaşmayın.
 
 ## GitHub kullanımı
 

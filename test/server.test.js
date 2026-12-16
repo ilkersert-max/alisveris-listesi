@@ -359,6 +359,27 @@ test('sık alınanlar: üründen ekleme (yinelenmez), şablondan listeye ekleme 
   assert.ok(st.json.items.filter((i) => i.name === 'Yumurta' && i.status === 'active').length >= 2);
 });
 
+test('davet kodu tahminleri hız sınırına takılır (sorgu değişse bile aynı kova)', async () => {
+  const statuses = [];
+  for (let i = 0; i < 35; i++) {
+    const r = await req(`/api/members?inviteCode=guess-${1000 + i}`);
+    statuses.push(r.status);
+  }
+  assert.ok(statuses.includes(429), `429 bekleniyordu, gelenler: ${statuses.join(',')}`);
+  assert.equal(statuses[statuses.length - 1], 429);
+});
+
+test('büyük gövde bağlantıyı koparmadan 413 döner ve sunucu ayakta kalır', async () => {
+  const res = await fetch(`${base}/api/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ memberId: 'x'.repeat(200000) }),
+  });
+  assert.equal(res.status, 413);
+  const health = await req('/api/health');
+  assert.equal(health.status, 200);
+});
+
 test('elle temizlik alınanları siler ama fiyat özetlerini korur', async () => {
   const cleanup = await req('/api/cleanup', { method: 'POST', cookie: ownerCookie, body: {} });
   assert.equal(cleanup.status, 200);

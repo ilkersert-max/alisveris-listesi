@@ -1,6 +1,6 @@
 /* Aile Alışveriş Listesi — basit PWA service worker.
    Uygulama kabuğu önbelleklenir; API istekleri her zaman ağdan gider. */
-const CACHE = 'alisveris-listesi-v1';
+const CACHE = 'alisveris-listesi-v2';
 const SHELL = ['/', '/index.html', '/styles.css', '/app.js', '/manifest.webmanifest', '/icon.svg'];
 
 self.addEventListener('install', (event) => {
@@ -33,14 +33,16 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Önce ağ (güncellemeler telefona ulaşsın), olmazsa önbellek
   event.respondWith(
-    caches.match(event.request).then((cached) =>
-      cached ||
-      fetch(event.request).then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((cache) => cache.put(event.request, copy));
+    fetch(event.request)
+      .then((res) => {
+        if (res.ok) {
+          const copy = res.clone();
+          caches.open(CACHE).then((cache) => cache.put(event.request, copy));
+        }
         return res;
-      }),
-    ),
+      })
+      .catch(() => caches.match(event.request)),
   );
 });

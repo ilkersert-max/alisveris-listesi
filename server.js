@@ -79,15 +79,18 @@ function loadState() {
 
 let state = loadState();
 
-function saveState() {
-  const dir = path.dirname(DATA_FILE);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${DATA_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), 'utf8');
+function saveJsonFile(file, data) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
   try {
-    if (fs.existsSync(DATA_FILE)) fs.copyFileSync(DATA_FILE, `${DATA_FILE}.bak`);
+    if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak`);
   } catch { /* yedek alınamazsa yazmaya devam et */ }
-  fs.renameSync(tmp, DATA_FILE);
+  fs.renameSync(tmp, file);
+}
+
+function saveState() {
+  saveJsonFile(DATA_FILE, state);
 }
 
 // ---------- Sık alınanlar (ayrı JSON dosyası) ----------
@@ -123,19 +126,9 @@ function loadFrequent() {
 }
 
 let frequentState = loadFrequent();
-if (!fs.existsSync(FREQUENT_FILE)) {
-  try { saveFrequentState(); } catch { /* yazılamazsa ilk değişiklikte yazılır */ }
-}
 
 function saveFrequentState() {
-  const dir = path.dirname(FREQUENT_FILE);
-  fs.mkdirSync(dir, { recursive: true });
-  const tmp = `${FREQUENT_FILE}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(frequentState, null, 2), 'utf8');
-  try {
-    if (fs.existsSync(FREQUENT_FILE)) fs.copyFileSync(FREQUENT_FILE, `${FREQUENT_FILE}.bak`);
-  } catch { /* yedek alınamazsa yazmaya devam et */ }
-  fs.renameSync(tmp, FREQUENT_FILE);
+  saveJsonFile(FREQUENT_FILE, frequentState);
 }
 
 function sortFrequent(items) {
@@ -433,16 +426,19 @@ function readBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on('data', (chunk) => {
       size += chunk.length;
       if (size > 100000) {
-        reject(new HttpError(413, 'İstek çok büyük.'));
-        req.destroy();
+        // Bağlantıyı koparmadan gövdeyi atlamaya devam et; yanıt bitişte gitsin
+        tooLarge = true;
+        chunks.length = 0;
         return;
       }
-      chunks.push(chunk);
+      if (!tooLarge) chunks.push(chunk);
     });
     req.on('end', () => {
+      if (tooLarge) return reject(new HttpError(413, 'İstek çok büyük.'));
       if (!chunks.length) return resolve({});
       try {
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
@@ -457,7 +453,7 @@ function readBody(req) {
 // Basit hız sınırı (giriş denemeleri için): IP başına dakikada 30 deneme
 const attempts = new Map();
 function checkRateLimit(req) {
-  const key = `${req.socket.remoteAddress || '?'}:${req.url}`;
+  const key = `${req.socket.remoteAddress || '?'}:${String(req.url || '').split('?')[0]}`;
   const now = Date.now();
   const list = (attempts.get(key) || []).filter((t) => now - t < 60000);
   if (list.length >= 30) throw new HttpError(429, 'Çok fazla deneme. Lütfen bir dakika sonra tekrar deneyin.');
@@ -618,8 +614,7 @@ async function handleApi(req, res, url) {
   }
 
   if (method === 'POST' && pathName === '/api/logout') {
-    const body = await readBody(req).catch(() => ({}));
-    void body;
+    await readBody(req).catch(() => ({}));
     clearAuthCookie(res);
     return sendJson(res, 200, { ok: true });
   }
@@ -952,8 +947,9 @@ function serveStatic(req, res, url) {
     return sendJson(res, 400, { error: 'Geçersiz yol.' });
   }
   // SPA için bilinmeyen sayfa yollarında index.html sun (derin bağlantı yok ama zararsız)
-  const resolved = path.resolve(PUBLIC_DIR, `.${filePath}`);
-  if (!resolved.startsWith(path.resolve(PUBLIC_DIR))) {
+  const root = path.resolve(PUBLIC_DIR);
+  const resolved = path.resolve(root, `.${filePath}`);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
     return sendJson(res, 404, { error: 'Bulunamadı.' });
   }
   fs.readFile(resolved, (err, data) => {
@@ -978,7 +974,7 @@ function serveStatic(req, res, url) {
 const server = http.createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'");
   try {
     const url = new URL(req.url, 'http://localhost');
     if (url.pathname.startsWith('/api/')) {
@@ -993,6 +989,9 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
+  if (!fs.existsSync(FREQUENT_FILE)) {
+    try { saveFrequentState(); } catch { /* yazılamazsa ilk değişiklikte yazılır */ }
+  }
   maybePurgeAndBroadcast();
   const hourly = setInterval(maybePurgeAndBroadcast, 3600 * 1000);
   hourly.unref?.();
@@ -1018,5 +1017,4 @@ module.exports = {
   hashPin,
   verifyPin,
   sortFrequent,
-  server,
 };

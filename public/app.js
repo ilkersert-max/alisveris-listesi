@@ -195,8 +195,8 @@ function cheapestKey(rows) {
   return best?.key || null;
 }
 
-function comparisonGroups({ productName = null, unit = undefined, query = '' } = {}) {
-  const records = (state?.prices || []).filter((r) => latestEntry(r));
+function comparisonGroups({ productName = null, unit = undefined, query = '' } = {}, recordsSource) {
+  const records = (recordsSource || state?.prices || []).filter((r) => latestEntry(r));
   const groups = new Map();
   for (const rec of records) {
     if (productName !== null && rec.productKey !== trLower(productName)) continue;
@@ -518,9 +518,11 @@ function renderHistory() {
   const todayItems = bought.filter((i) => new Date(i.boughtAt).getTime() >= today);
   const weekItems = bought.filter((i) => new Date(i.boughtAt).getTime() >= weekAgo);
 
+  const fmtTotal = (list) =>
+    list.some((i) => i.priceCents !== null && i.priceCents !== undefined) ? fmtMoney(sum(list)) : '—';
   $('#historyStats').innerHTML = `
-    <div class="stat-card"><div class="num">${fmtMoney(sum(todayItems))}</div><div class="lbl">Bugün harcanan</div></div>
-    <div class="stat-card"><div class="num">${fmtMoney(sum(weekItems))}</div><div class="lbl">Son 7 gün</div></div>
+    <div class="stat-card"><div class="num">${fmtTotal(todayItems)}</div><div class="lbl">Bugün harcanan</div></div>
+    <div class="stat-card"><div class="num">${fmtTotal(weekItems)}</div><div class="lbl">Son 7 gün</div></div>
     <div class="stat-card"><div class="num">${state.items.filter((i) => i.status === 'active').length}</div><div class="lbl">Bekleyen ürün</div></div>`;
 
   const byMarket = new Map();
@@ -604,8 +606,9 @@ function renderSettings() {
     }
   }
 
-  // PIN kartı
-  if (m?.hasPin) {
+  // PIN kartı (odak bu alandaysa yeniden çizme: canlı senkron yazılan PIN'i silmesin)
+  const pinFocused = $('#pinSettings').contains(document.activeElement);
+  if (!pinFocused && m?.hasPin) {
     $('#pinSettings').innerHTML = `
       <form id="pinForm">
         <label>Mevcut PIN <input id="pinCurrent" type="password" inputmode="numeric" maxlength="8" placeholder="Mevcut PIN" required></label>
@@ -621,6 +624,7 @@ function renderSettings() {
       try {
         await api('/api/me/pin', { method: 'POST', body: { currentPin: $('#pinCurrent').value, newPin: $('#pinNew').value } });
         toast('PIN güncellendi.');
+        document.activeElement?.blur();
         await refetchState();
       } catch (err) { toast(err.message, 'error'); }
     });
@@ -632,11 +636,12 @@ function renderSettings() {
         try {
           await api('/api/me/pin', { method: 'POST', body: { currentPin: cur, newPin: null } });
           toast('PIN kaldırıldı. Artık yalnızca isimle giriş yapacaksınız.');
+          document.activeElement?.blur();
           await refetchState();
         } catch (err) { toast(err.message, 'error'); }
       });
     }
-  } else {
+  } else if (!pinFocused) {
     $('#pinSettings').innerHTML = `
       <p class="muted">${family?.pinRequired ? 'Henüz PIN belirlemediniz. Belirlerseniz giriş PIN ile yapılır.' : 'Şu an PIN yok; giriş yalnızca isimle yapılıyor. İsterseniz kendinize PIN koyabilirsiniz.'}</p>
       <form id="pinForm">
@@ -648,6 +653,7 @@ function renderSettings() {
       try {
         await api('/api/me/pin', { method: 'POST', body: { newPin: $('#pinNew2').value } });
         toast('PIN belirlendi.');
+        document.activeElement?.blur();
         await refetchState();
       } catch (err) { toast(err.message, 'error'); }
     });
@@ -656,7 +662,8 @@ function renderSettings() {
   // Kurucu ayarları
   $('#ownerSettingsCard').style.display = isOwner() ? '' : 'none';
   $('#addMemberForm').style.display = isOwner() ? '' : 'none';
-  if (isOwner()) {
+  const ownerFocused = $('#ownerSettings').contains(document.activeElement);
+  if (isOwner() && !ownerFocused) {
     const days = state.settings?.boughtRetentionDays;
     $('#ownerSettings').innerHTML = `
       <div class="setting-row">
@@ -686,6 +693,7 @@ function renderSettings() {
       try {
         await api('/api/settings', { method: 'POST', body: { pinRequired: e.target.checked } });
         toast(e.target.checked ? 'PIN koruması açıldı.' : 'PIN koruması kapatıldı.');
+        e.target.blur();
         await refetchState();
       } catch (err) { toast(err.message, 'error'); e.target.checked = !e.target.checked; }
     });
@@ -694,6 +702,7 @@ function renderSettings() {
       try {
         await api('/api/settings', { method: 'POST', body: { boughtRetentionDays: v } });
         toast('Silme süresi güncellendi.');
+        e.target.blur();
         await refetchState();
       } catch (err) { toast(err.message, 'error'); }
     });
@@ -1334,11 +1343,18 @@ async function bootstrap() {
   showAuth();
 }
 
-document.addEventListener('DOMContentLoaded', bootstrap);
+// Tarayıcı dışında (Node testleri) DOM'a dokunma; saf yardımcılar test edilebilir kalır
+if (typeof document !== 'undefined') {
+  document.addEventListener('DOMContentLoaded', bootstrap);
 
-// PWA: service worker kaydı
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js').catch(() => { /* yoksay */ });
-  });
+  // PWA: service worker kaydı
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => { /* yoksay */ });
+    });
+  }
+}
+
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = { parsePriceInput, cheapestKey, comparisonGroups, latestEntry };
 }
