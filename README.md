@@ -1,0 +1,91 @@
+# Aile Ortak Alışveriş Listesi
+
+Telefon ve bilgisayardan ortak kullanılan, web tabanlı aile alışveriş listesi.
+
+- **Genel liste + market listeleri:** tek ürün havuzu; genel liste hepsini, market sayfası yalnızca o marketi gösterir.
+- **Canlı senkron:** biri ekleyince / alınca herkesin ekranı anında güncellenir (SSE). Ekleyen ve alan kişi görünür.
+- **Kişisel giriş:** isim seçimi + **opsiyonel PIN** (aile kurucusu ayardan açar/kapar).
+- **Fiyat karşılaştırma:** alınan ürünün fiyatı market bazında kaydedilir; aynı ürünün farklı marketlerdeki son fiyatları (varsa birim fiyatıyla) karşılaştırılır, en ucuz vurgulanır.
+- **Sade veri:** veritabanı yok — tüm veri tek küçük `data.json` dosyasında. Alınan ürünler varsayılan **7 gün** sonra otomatik silinir (ayarlanabilir), fiyat özetleri korunur.
+
+Plan belgesi: [PLAN.md](PLAN.md)
+
+## Hızlı başlangıç
+
+Gereksinim: [Node.js](https://nodejs.org/) 18+ (başka hiçbir paket gerekmez).
+
+```bash
+node server.js
+```
+
+Sonra tarayıcıda `http://localhost:3000` adresini açın:
+
+1. **Aile Oluştur** sekmesinden aile adını ve kendi isminizi girin (PIN korumasını isterseniz açın).
+2. Ayarlar ekranındaki **davet kodunu** aile bireyleriyle paylaşın; onlar **Aileye Katıl** sekmesinden kendi isimleriyle katılır.
+
+Veriler ilk çalışmada `data.json` olarak oluşur. Bir önceki sürüm otomatik olarak `data.json.bak` dosyasında tutulur.
+
+## Docker ile çalıştırma
+
+```bash
+docker compose up -d --build
+```
+
+Uygulama `http://localhost:3000` adresinde açılır; veri `data/` klasöründeki `data.json` dosyasında kalır.
+
+## Telefona kurma (PWA)
+
+Arayüz PWA uyumludur (manifest + service worker). Telefonda siteyi açıp tarayıcı menüsünden **"Ana ekrana ekle"** derseniz uygulama ikonu gibi kullanılır.
+
+## Aile dışındayken erişim
+
+Uygulama evdeki bir bilgisayarda/NAS'ta çalışırsa aile bireylerinin ev dışından erişimi için [Tailscale](https://tailscale.com/) gibi basit bir özel ağ (VPN) önerilir: sunucuyu çalıştıran cihaza Tailscale kurun, aile bireyleri de uygulamayı kursun ve `http://<cihazın-tailscale-ip>:3000` adresinden bağlansın.
+
+> Sunucuyu doğrudan internete açacaksanız mutlaka HTTPS'li bir ters vekil (reverse proxy) arkasına koyun; düz HTTP yalnızca ev ağı / Tailscale gibi kapalı ağlarda kullanılmalıdır.
+
+## Veri, yedek ve silme
+
+- **Yedek:** `data.json` dosyasını kopyalamanız yeterlidir. Geri yüklemek için dosyayı yerine koymanız yeter (uygulamayı yeniden başlatın). Bozuk ana dosya durumunda sunucu otomatik olarak `data.json.bak` yedeğine döner.
+- **Otomatik silme:** Alınan ürünler, Ayarlar → Kurucu ayarları'ndaki süre dolunca (varsayılan 7 gün) silinir. Süre 1/3/7/14/30 gün, "hemen" veya "otomatik silme yok" olarak ayarlanabilir; ayrıca **"Alınanları Şimdi Temizle"** düğmesi vardır. Bekleyen ürünler silinmez. Fiyat özetleri (ürün+market başına son 10 alım) ürünler silinse bile karşılaştırma için saklanır.
+- **PIN:** Ayarlardan açılıp kapatılabilir. Açıkken PIN'li üyelerden PIN istenir; PIN'siz üye ilk girişte PIN belirler. Kurucu, üyelerin PIN'ini sıfırlayabilir.
+
+## GitHub kullanımı
+
+Proje kökünde `git init` ile yerel depo hazırdır; `data.json` `.gitignore` ile hariç tutulur (veri repoya girmez). GitHub'da boş bir depo oluşturup bağlayabilirsiniz:
+
+```bash
+git remote add origin https://github.com/<kullanici-adiniz>/alisveris-listesi.git
+git push -u origin main
+```
+
+(Not: GitHub Pages yalnızca statik sayfa sunabildiği için bu uygulama Pages ile **çalışmaz**; sunucunun `node server.js` veya Docker ile bir cihazda çalışması gerekir. GitHub, kod deposu olarak kullanılır.)
+
+## Testler
+
+```bash
+node --test test/
+```
+
+## Proje yapısı
+
+```
+server.js                  Bağımlılıksız Node sunucusu (API + SSE + JSON veri katmanı)
+public/
+  index.html               Tek sayfa arayüz iskeleti
+  app.js                   Ön yüz mantığı (giriş, listeler, fiyat karşılaştırma, ayarlar)
+  styles.css               Mobil öncelikli stil
+  sw.js                    PWA service worker
+  manifest.webmanifest     PWA bildirimi
+  icon.svg                 Uygulama ikonu
+test/server.test.js        Birim + entegrasyon testleri
+PLAN.md                    Uygulama planı ve kararlar
+data.json                  Çalışma verisi (otomatik oluşur, repoya girmez)
+```
+
+## Ortam değişkenleri
+
+| Değişken | Varsayılan | Açıklama |
+|---|---|---|
+| `PORT` | `3000` | Dinlenecek port |
+| `HOST` | `0.0.0.0` | Dinlenecek arayüz |
+| `DATA_FILE` | `./data.json` | Veri dosyasının yolu |

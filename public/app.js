@@ -1,0 +1,1258 @@
+'use strict';
+
+/* Aile Alışveriş Listesi — ön yüz (framework'süz, tek sayfa) */
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+const trLower = (s) => String(s || '').toLocaleLowerCase('tr-TR').trim();
+
+const esc = (s) =>
+  String(s ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+
+const moneyFmt = new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' });
+const fmtMoney = (cents) => (cents === null || cents === undefined ? '—' : moneyFmt.format(Number(cents) / 100));
+
+function fmtDateTime(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const time = d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return `Bugün ${time}`;
+  if (d.toDateString() === yesterday.toDateString()) return `Dün ${time}`;
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getDate())}.${pad(d.getMonth() + 1)}.${d.getFullYear()} ${time}`;
+}
+
+const ICONS = {
+  check: '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>',
+  trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2"/></svg>',
+  repeat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17 1l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 23l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/></svg>',
+  x: '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>',
+  tag: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.59 2.59A2 2 0 0 0 11.17 2H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.58-6.58a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".5" fill="currentColor"/></svg>',
+};
+
+// ---------- Durum ----------
+
+let state = null;
+let eventSource = null;
+let serverInitialized = false;
+let refetchTimer = null;
+let confirmResolver = null;
+let modalItemId = null;
+let lastFocused = null;
+
+const ui = { view: 'list', filter: 'active', marketId: 'all', query: '', priceQuery: '' };
+const loginCtx = { members: [], selectedId: null, pinRequired: false, familyName: '' };
+
+const me = () => (state ? state.members.find((m) => m.id === state.currentMemberId) || null : null);
+const isOwner = () => me()?.role === 'owner';
+const memberById = (id) => state?.members.find((m) => m.id === id) || null;
+const marketById = (id) => state?.markets.find((m) => m.id === id) || null;
+const memberName = (id) => memberById(id)?.name || 'Eski üye';
+
+function avatarHTML(member, cls = '') {
+  if (!member) return `<span class="avatar ${cls}" style="background:#64748b">?</span>`;
+  const initial = String(member.name || '?').trim().charAt(0).toLocaleUpperCase('tr-TR');
+  return `<span class="avatar ${cls}" style="background:${esc(member.color)}">${esc(initial)}</span>`;
+}
+
+// ---------- API ----------
+
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    method: options.method || 'GET',
+    credentials: 'same-origin',
+    headers: options.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+  let data = null;
+  try { data = await res.json(); } catch { /* boş yanıt */ }
+  if (!res.ok) {
+    const err = new Error(data?.error || `İstek başarısız (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+// ---------- Bildirimler ----------
+
+function toast(message, type = '') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = message;
+  $('#toastRoot').appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+async function refetchState() {
+  if (!state) return;
+  try {
+    state = await api('/api/state');
+    renderAll();
+  } catch (err) {
+    if (err.status === 401) showLoggedOut();
+  }
+}
+
+function scheduleRefetch() {
+  clearTimeout(refetchTimer);
+  refetchTimer = setTimeout(refetchState, 150);
+}
+
+function connectSSE() {
+  if (eventSource) eventSource.close();
+  eventSource = new EventSource('/api/events');
+  eventSource.addEventListener('change', scheduleRefetch);
+  // Tarayıcı koptuğunda otomatik yeniden bağlanır; hata durumunda bir kez tazele
+  eventSource.onerror = () => { if (eventSource?.readyState === 2) scheduleRefetch(); };
+}
+
+// ---------- Modal ----------
+
+function openModal(html) {
+  lastFocused = document.activeElement;
+  $('#modalRoot').innerHTML = `
+    <div class="modal-overlay" id="modalOverlay">
+      <div class="modal-sheet" role="dialog" aria-modal="true">${html}</div>
+    </div>`;
+  const overlay = $('#modalOverlay');
+  overlay.addEventListener('mousedown', (e) => { if (e.target === overlay) closeModal(); });
+  const focusable = overlay.querySelector('input, select, textarea, button:not([disabled])');
+  setTimeout(() => focusable?.focus(), 30);
+}
+
+function closeModal() {
+  $('#modalRoot').innerHTML = '';
+  modalItemId = null;
+  if (confirmResolver) { const r = confirmResolver; confirmResolver = null; r(false); }
+  lastFocused?.focus?.();
+}
+
+function modalHead(title) {
+  return `<div class="modal-head"><h3>${esc(title)}</h3><button type="button" class="icon-btn" data-action="close-modal" aria-label="Kapat">${ICONS.x}</button></div>`;
+}
+
+function confirmModal({ title, text, confirmText = 'Evet', danger = false }) {
+  return new Promise((resolve) => {
+    confirmResolver = resolve;
+    openModal(`
+      ${modalHead(title)}
+      <p>${esc(text)}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" id="confirmNo">Vazgeç</button>
+        <button type="button" class="btn ${danger ? 'danger' : 'primary'}" id="confirmYes">${esc(confirmText)}</button>
+      </div>`);
+    $('#confirmNo').addEventListener('click', () => { confirmResolver = resolve; closeModal(); });
+    $('#confirmYes').addEventListener('click', () => { if (confirmResolver) { const r = confirmResolver; confirmResolver = null; r(true); } $('#modalRoot').innerHTML = ''; lastFocused?.focus?.(); });
+  });
+}
+
+function modalError(message) {
+  let el = $('.modal-sheet .form-error');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'form-error';
+    $('.modal-sheet').prepend(el);
+  }
+  el.textContent = message;
+}
+
+// ---------- Fiyat yardımcıları ----------
+
+function parsePriceInput(value) {
+  const raw = String(value ?? '').trim().replace(/\s/g, '');
+  if (raw === '') return null;
+  if (!/^\d+([.,]\d{1,2})?$/.test(raw)) throw new Error('Fiyat "42,90" biçiminde olmalıdır.');
+  const [intPart, decPart = ''] = raw.split(/[.,]/);
+  return Number(intPart) * 100 + Number(decPart.padEnd(2, '0'));
+}
+
+function latestEntry(rec) {
+  return rec.entries && rec.entries.length ? rec.entries[rec.entries.length - 1] : null;
+}
+
+function cheapestKey(rows) {
+  const withUnit = rows.filter((r) => latestEntry(r)?.unitPriceCents !== null && latestEntry(r)?.unitPriceCents !== undefined);
+  const pool = withUnit.length === rows.length && rows.length > 0 ? withUnit : rows;
+  let best = null;
+  for (const rec of pool) {
+    const e = latestEntry(rec);
+    if (!e) continue;
+    const value = withUnit.length === rows.length && rows.length > 0 ? e.unitPriceCents : e.totalCents;
+    if (!best || value < best.value) best = { key: rec.key, value };
+  }
+  return best?.key || null;
+}
+
+function comparisonGroups({ productName = null, unit = undefined, query = '' } = {}) {
+  const records = (state?.prices || []).filter((r) => latestEntry(r));
+  const groups = new Map();
+  for (const rec of records) {
+    if (productName !== null && rec.productKey !== trLower(productName)) continue;
+    if (unit !== undefined && (rec.unit || null) !== (unit || null)) continue;
+    if (query && !trLower(rec.product).includes(trLower(query))) continue;
+    const gk = `${rec.productKey}|${rec.unit || ''}`;
+    if (!groups.has(gk)) groups.set(gk, { product: rec.product, unit: rec.unit, rows: [] });
+    groups.get(gk).rows.push(rec);
+  }
+  return [...groups.values()].sort((a, b) => a.product.localeCompare(b.product, 'tr'));
+}
+
+function comparisonHTML(groups) {
+  if (!groups.length) return '<p class="muted">Henüz fiyat kaydı yok. Alırken fiyat girerseniz burada karşılaştırabilirsiniz.</p>';
+  return groups
+    .map((group) => {
+      const cheap = cheapestKey(group.rows);
+      const byUnit = group.rows.every((r) => latestEntry(r)?.unitPriceCents != null);
+      const rows = group.rows
+        .slice()
+        .sort((a, b) => {
+          const va = byUnit ? latestEntry(a).unitPriceCents : latestEntry(a).totalCents;
+          const vb = byUnit ? latestEntry(b).unitPriceCents : latestEntry(b).totalCents;
+          return va - vb;
+        })
+        .map((rec) => {
+          const e = latestEntry(rec);
+          const isCheap = rec.key === cheap;
+          return `
+            <div class="price-row ${isCheap ? 'is-cheapest' : ''}">
+              <span class="mname">${esc(rec.marketName)}</span>
+              <span class="p-total">${fmtMoney(e.totalCents)}</span>
+              ${e.unitPriceCents !== null && e.unitPriceCents !== undefined
+                ? `<span class="p-unit">(${fmtMoney(e.unitPriceCents)} / ${esc(e.quantityUnit || group.unit || '')})</span>`
+                : `<span class="p-unit">${e.quantityValue ? `(${esc(e.quantityValue)} ${esc(e.quantityUnit || '')} için)` : ''}</span>`}
+              ${isCheap ? '<span class="tag cheapest">En ucuz</span>' : ''}
+              <span class="p-date">${esc(fmtDateTime(e.boughtAt))}</span>
+            </div>`;
+        })
+        .join('');
+      const unitNote = group.unit ? ` · birim: ${esc(group.unit)}` : '';
+      const sortNote = byUnit ? 'Birim fiyata göre sıralı' : 'Toplam fiyata göre sıralı (miktarlar farklı olabilir)';
+      return `
+        <div class="price-group">
+          <h4>${esc(group.product)} <span class="muted small">${unitNote} — ${sortNote}</span></h4>
+          ${rows}
+        </div>`;
+    })
+    .join('');
+}
+
+// ---------- Giriş ekranı ----------
+
+function setAuthTab(tab) {
+  $('#tabCreate').classList.toggle('active', tab === 'create');
+  $('#tabLogin').classList.toggle('active', tab === 'login');
+  $('#tabJoin').classList.toggle('active', tab === 'join');
+  $('#createForm').hidden = tab !== 'create';
+  $('#loginPanel').hidden = tab !== 'login';
+  $('#joinForm').hidden = tab !== 'join';
+}
+
+function showAuth() {
+  $('#appView').hidden = true;
+  $('#authView').hidden = false;
+  $('#tabCreate').style.display = serverInitialized ? 'none' : '';
+  setAuthTab(serverInitialized ? 'login' : 'create');
+  window.scrollTo({ top: 0 });
+}
+
+function showLoggedOut() {
+  if (eventSource) { eventSource.close(); eventSource = null; }
+  state = null;
+  localStorage.removeItem('al_member_id');
+  $('#memberPickWrap').hidden = true;
+  loginCtx.members = [];
+  loginCtx.selectedId = null;
+  showAuth();
+}
+
+function updateLoginPinUI() {
+  const member = loginCtx.members.find((m) => m.id === loginCtx.selectedId) || null;
+  const hasPin = Boolean(member?.hasPin);
+  $('#selectedMemberText').hidden = !member;
+  if (member) $('#selectedMemberText').textContent = `Seçili üye: ${member.name}`;
+  $('#loginPinWrap').hidden = !(loginCtx.pinRequired && member && hasPin);
+  $('#loginSetPinWrap').hidden = !(loginCtx.pinRequired && member && !hasPin);
+  $('#loginPin').required = Boolean(loginCtx.pinRequired && member && hasPin);
+  $('#loginSetPin').required = Boolean(loginCtx.pinRequired && member && !hasPin);
+}
+
+function renderMemberGrid() {
+  $('#loginFamilyName').textContent = loginCtx.familyName || '';
+  $('#memberGrid').innerHTML = loginCtx.members
+    .map(
+      (m) => `
+        <button type="button" class="member-pick ${m.id === loginCtx.selectedId ? 'selected' : ''}" data-member-id="${esc(m.id)}">
+          ${avatarHTML(m)}
+          <span>${esc(m.name)}</span>
+          ${m.hasPin ? '<span class="tag">PIN\'li</span>' : ''}
+        </button>`,
+    )
+    .join('');
+  updateLoginPinUI();
+}
+
+function enterApp(dataState) {
+  state = dataState;
+  if (state.currentMemberId) localStorage.setItem('al_member_id', state.currentMemberId);
+  $('#authView').hidden = true;
+  $('#appView').hidden = false;
+  buildSelects();
+  renderAll();
+  connectSSE();
+  window.scrollTo({ top: 0 });
+}
+
+function onAuthSuccess(data) {
+  enterApp(data.state);
+  toast(`Hoş geldiniz, ${data.member?.name || ''}!`);
+}
+
+// ---------- Ana görünüm ----------
+
+function setView(view) {
+  ui.view = view;
+  $$('.nav-btn').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
+  ['list', 'markets', 'history', 'settings'].forEach((v) => {
+    $(`#view-${v}`).hidden = v !== view;
+  });
+  window.scrollTo({ top: 0 });
+  renderAll();
+}
+
+function buildSelects() {
+  if (!state) return;
+  const activeMarkets = state.markets.filter((m) => m.active);
+  const currentNew = $('#newItemMarket').value || '';
+  $('#newItemMarket').innerHTML =
+    '<option value="">Genel</option>' +
+    activeMarkets.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('');
+  if (activeMarkets.some((m) => m.id === currentNew)) $('#newItemMarket').value = currentNew;
+
+  const currentFilter = $('#marketFilter').value || 'all';
+  $('#marketFilter').innerHTML =
+    '<option value="all">Tüm marketler</option>' +
+    activeMarkets.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join('') +
+    state.markets.filter((m) => !m.active).map((m) => `<option value="${esc(m.id)}">${esc(m.name)} (pasif)</option>`).join('');
+  const keep = ui.marketId !== 'all' && state.markets.some((m) => m.id === ui.marketId) ? ui.marketId : currentFilter;
+  $('#marketFilter').value = keep === 'all' || state.markets.some((m) => m.id === keep) ? keep : 'all';
+  ui.marketId = $('#marketFilter').value;
+}
+
+function renderHeader() {
+  if (!state) return;
+  $('#familyNameSub').textContent = state.family?.name || '';
+  const m = me();
+  $('#currentMemberChip').innerHTML = m ? `${avatarHTML(m)}<span>${esc(m.name)}</span>` : '';
+  const activeCount = state.items.filter((i) => i.status === 'active').length;
+  const badge = $('#navActiveCount');
+  badge.hidden = activeCount === 0;
+  badge.textContent = activeCount;
+  const days = state.settings?.boughtRetentionDays;
+  $('#retentionNote').textContent =
+    days === null || days === undefined
+      ? 'Alınan ürünler otomatik silinmez; dilediğinizde Ayarlar\u2019dan elle temizleyebilirsiniz. Fiyat özetleri korunur.'
+      : `Alınan ürünler ${days} gün sonra otomatik silinir; fiyat karşılaştırma özetleri korunur.`;
+}
+
+function marketTagHTML(item) {
+  if (!item.marketId) return '<span class="tag">Genel</span>';
+  const m = marketById(item.marketId);
+  if (!m) return '<span class="tag">Silinmiş market</span>';
+  return `<span class="tag"><span class="dot" style="background:${esc(m.color)}"></span>${esc(m.name)}</span>`;
+}
+
+function itemRowHTML(item) {
+  const bought = item.status === 'bought';
+  const adder = memberById(item.addedBy);
+  const buyer = memberById(item.boughtBy);
+  const qtyBit = item.quantityText ? `<span class="tag">${esc(item.quantityText)}</span>` : '';
+  const priceBit = bought
+    ? item.priceCents !== null && item.priceCents !== undefined
+      ? `<button type="button" class="btn ghost small-btn item-price" data-action="price-item" data-id="${esc(item.id)}" aria-label="Fiyatı düzenle">${fmtMoney(item.priceCents)}</button>`
+      : `<button type="button" class="btn ghost small-btn" data-action="price-item" data-id="${esc(item.id)}">+ fiyat</button>`
+    : '';
+  return `
+    <article class="item-row ${bought ? 'is-bought' : ''}">
+      <button type="button" class="buy-check ${bought ? 'done' : ''}" data-action="${bought ? 'undo-item' : 'toggle-buy'}" data-id="${esc(item.id)}"
+        aria-label="${bought ? 'Alındıyı geri al' : 'Alındı olarak işaretle'}" title="${bought ? 'Geri al' : 'Aldım'}">${bought ? ICONS.check : ''}</button>
+      <div class="item-main">
+        <button type="button" class="item-name" data-action="open-item" data-id="${esc(item.id)}">${esc(item.name)}</button>
+        <div class="item-meta">
+          ${qtyBit}
+          ${marketTagHTML(item)}
+          <span>${adder ? avatarHTML(adder) : ''} ${esc(adder?.name || 'Eski üye')} · ${esc(fmtDateTime(item.addedAt))} ekledi</span>
+          ${bought ? `<span>· ${esc(buyer?.name || 'Eski üye')} aldı (${esc(fmtDateTime(item.boughtAt))})</span>` : ''}
+          ${priceBit}
+        </div>
+        ${item.note ? `<p class="item-note">${esc(item.note)}</p>` : ''}
+      </div>
+      <div class="item-actions">
+        ${bought ? '' : `<button type="button" class="icon-btn" data-action="edit-item" data-id="${esc(item.id)}" aria-label="Düzenle">${ICONS.edit}</button>`}
+        <button type="button" class="icon-btn danger" data-action="delete-item" data-id="${esc(item.id)}" aria-label="Sil">${ICONS.trash}</button>
+      </div>
+    </article>`;
+}
+
+function filteredItems() {
+  let items = state.items;
+  if (ui.filter === 'active') items = items.filter((i) => i.status === 'active');
+  else if (ui.filter === 'bought') items = items.filter((i) => i.status === 'bought');
+  if (ui.marketId !== 'all') items = items.filter((i) => i.marketId === ui.marketId);
+  if (ui.query) {
+    items = items.filter((i) => trLower(`${i.name} ${i.quantityText} ${i.note}`).includes(ui.query));
+  }
+  return items;
+}
+
+function renderItems() {
+  if (!state) return;
+  const market = ui.marketId !== 'all' ? marketById(ui.marketId) : null;
+  $('#listTitle').textContent = market ? market.name : 'Genel Liste';
+  $('#listSubtitle').textContent = market
+    ? 'Bu market için alışveriş listesi'
+    : 'Ailenin ortak alışveriş listesi';
+  $('#clearMarketFilter').hidden = !market;
+  $$('.chip[data-filter]').forEach((c) => c.classList.toggle('active', c.dataset.filter === ui.filter));
+
+  const items = filteredItems();
+  const active = items.filter((i) => i.status === 'active').sort((a, b) => new Date(a.addedAt) - new Date(b.addedAt));
+  const bought = items.filter((i) => i.status === 'bought').sort((a, b) => new Date(b.boughtAt) - new Date(a.boughtAt));
+
+  let html = '';
+  const showActive = ui.filter !== 'bought';
+  const showBought = ui.filter !== 'active';
+  if (showActive) {
+    html += `<h3 class="group-title">Bekleyenler <span class="count">${active.length} ürün</span></h3>`;
+    html += active.length ? active.map(itemRowHTML).join('') : '<div class="empty-state">Bekleyen ürün yok. Yukarıdan ilk ürünü ekleyin.</div>';
+  }
+  if (showBought) {
+    html += `<h3 class="group-title">Alınanlar <span class="count">${bought.length} ürün</span></h3>`;
+    html += bought.length ? bought.map(itemRowHTML).join('') : '<div class="empty-state">Henüz alınan ürün yok.</div>';
+  }
+  if (!items.length && ui.filter === 'all') html = '<div class="empty-state">Liste boş. İlk ürünü ekleyin!</div>';
+  $('#itemsContainer').innerHTML = html;
+}
+
+function renderMarkets() {
+  if (!state) return;
+  const active = state.markets.filter((m) => m.active).sort((a, b) => (a.sort ?? 0) - (b.sort ?? 0));
+  const inactive = state.markets.filter((m) => !m.active);
+  const todayStr = new Date().toDateString();
+
+  const cardHTML = (m) => {
+    const activeCount = state.items.filter((i) => i.marketId === m.id && i.status === 'active').length;
+    const todayTotal = state.items
+      .filter((i) => i.marketId === m.id && i.status === 'bought' && new Date(i.boughtAt).toDateString() === todayStr)
+      .reduce((sum, i) => sum + (i.priceCents || 0), 0);
+    return `
+      <article class="market-card" style="--mcolor:${esc(m.color)}">
+        <h3>${esc(m.name)}</h3>
+        <div class="market-stats">
+          <div><span class="num">${activeCount}</span><span class="lbl">bekleyen</span></div>
+          <div><span class="num">${fmtMoney(todayTotal)}</span><span class="lbl">bugün</span></div>
+        </div>
+        <button type="button" class="btn primary" data-action="open-market" data-id="${esc(m.id)}">Listeyi Aç</button>
+        <div class="market-edit-row">
+          <button type="button" class="btn small-btn" data-action="edit-market" data-id="${esc(m.id)}">Düzenle</button>
+        </div>
+      </article>`;
+  };
+
+  $('#marketsGrid').innerHTML = active.length
+    ? active.map(cardHTML).join('')
+    : '<div class="empty-state">Aktif market yok. Yeni market ekleyin.</div>';
+  $('#inactiveMarkets').innerHTML = inactive.length
+    ? `<h3 class="section-title">Pasif marketler</h3><div class="cards-grid">${inactive.map(cardHTML).join('')}</div>`
+    : '';
+}
+
+function startOfDay(d) {
+  const x = new Date(d);
+  x.setHours(0, 0, 0, 0);
+  return x;
+}
+
+function renderHistory() {
+  if (!state) return;
+  const bought = state.items.filter((i) => i.status === 'bought');
+  const now = new Date();
+  const today = startOfDay(now).getTime();
+  const weekAgo = today - 6 * 24 * 3600 * 1000;
+  const sum = (list) => list.reduce((s, i) => s + (i.priceCents || 0), 0);
+  const todayItems = bought.filter((i) => new Date(i.boughtAt).getTime() >= today);
+  const weekItems = bought.filter((i) => new Date(i.boughtAt).getTime() >= weekAgo);
+
+  $('#historyStats').innerHTML = `
+    <div class="stat-card"><div class="num">${fmtMoney(sum(todayItems))}</div><div class="lbl">Bugün harcanan</div></div>
+    <div class="stat-card"><div class="num">${fmtMoney(sum(weekItems))}</div><div class="lbl">Son 7 gün</div></div>
+    <div class="stat-card"><div class="num">${state.items.filter((i) => i.status === 'active').length}</div><div class="lbl">Bekleyen ürün</div></div>`;
+
+  const byMarket = new Map();
+  for (const i of bought) {
+    const key = i.marketId || 'genel';
+    const name = i.marketId ? marketById(i.marketId)?.name || 'Silinmiş market' : 'Genel';
+    const cur = byMarket.get(key) || { name, total: 0, count: 0, priced: 0 };
+    cur.count += 1;
+    if (i.priceCents !== null && i.priceCents !== undefined) { cur.total += i.priceCents; cur.priced += 1; }
+    byMarket.set(key, cur);
+  }
+  $('#marketTotals').innerHTML = byMarket.size
+    ? [...byMarket.values()].sort((a, b) => b.total - a.total).map((r) => `
+        <div class="total-row"><span class="who">${esc(r.name)} <span class="sub">${r.count} alım${r.count - r.priced ? ` · ${r.count - r.priced} fiyatsız` : ''}</span></span><span class="amt">${fmtMoney(r.total)}</span></div>`).join('')
+    : '<p class="muted">Kayıt yok.</p>';
+
+  const byMember = new Map();
+  for (const i of bought) {
+    const m = memberById(i.boughtBy);
+    const key = i.boughtBy || 'eski';
+    const cur = byMember.get(key) || { member: m, total: 0, count: 0 };
+    cur.count += 1;
+    cur.total += i.priceCents || 0;
+    byMember.set(key, cur);
+  }
+  $('#memberTotals').innerHTML = byMember.size
+    ? [...byMember.values()].sort((a, b) => b.total - a.total).map((r) => `
+        <div class="total-row"><span class="who">${avatarHTML(r.member)} ${esc(r.member?.name || 'Eski üye')} <span class="sub">${r.count} alım</span></span><span class="amt">${fmtMoney(r.total)}</span></div>`).join('')
+    : '<p class="muted">Kayıt yok.</p>';
+
+  const sorted = bought.slice().sort((a, b) => new Date(b.boughtAt) - new Date(a.boughtAt));
+  $('#historyItems').innerHTML = sorted.length
+    ? sorted.map((item) => `
+        <article class="item-row is-bought">
+          <div class="item-main">
+            <span class="item-name" style="cursor:default">${esc(item.name)}</span>
+            <div class="item-meta">
+              ${item.quantityText ? `<span class="tag">${esc(item.quantityText)}</span>` : ''}
+              ${marketTagHTML(item)}
+              <span>${esc(memberName(item.boughtBy))} aldı · ${esc(fmtDateTime(item.boughtAt))}</span>
+              ${item.priceCents !== null && item.priceCents !== undefined ? `<span class="item-price">${fmtMoney(item.priceCents)}</span>` : '<span>fiyatsız</span>'}
+            </div>
+          </div>
+          <div class="item-actions">
+            <button type="button" class="icon-btn" data-action="repeat-item" data-id="${esc(item.id)}" title="Tekrar listeye ekle" aria-label="Tekrar listeye ekle">${ICONS.repeat}</button>
+          </div>
+        </article>`).join('')
+    : '<div class="empty-state">Henüz alınan ürün kaydı yok.</div>';
+
+  renderPriceComparisons();
+}
+
+function renderPriceComparisons() {
+  if (!state) return;
+  const groups = comparisonGroups({ query: ui.priceQuery });
+  $('#priceComparisons').innerHTML = comparisonHTML(groups);
+}
+
+function renderSettings() {
+  if (!state) return;
+  const m = me();
+  const family = state.family;
+
+  $('#familySettings').innerHTML = `
+    <div class="setting-row">
+      <div class="desc"><strong>${esc(family?.name || '')}</strong><span class="muted small">Aile adı</span></div>
+    </div>
+    <div class="setting-row">
+      <div class="desc"><strong>Davet kodu</strong><span class="muted small">Bu kodu aile bireyleriyle paylaşın; yeni üyeler bununla katılabilir.</span></div>
+      <span class="invite-code">${esc(family?.inviteCode || '')}</span>
+      <button type="button" class="btn small-btn" data-action="copy-invite">Kopyala</button>
+    </div>
+    <div class="setting-row">
+      <div class="desc"><strong>PIN koruması</strong><span class="muted small">${family?.pinRequired ? 'Açık: girişte PIN istenir.' : 'Kapalı: yalnızca isimle giriş yapılır.'}</span></div>
+    </div>`;
+
+  if (document.activeElement?.id !== 'profileName' && document.activeElement?.id !== 'profileColor') {
+    if (m) {
+      $('#profileName').value = m.name;
+      $('#profileColor').value = m.color || '#0f766e';
+    }
+  }
+
+  // PIN kartı
+  if (m?.hasPin) {
+    $('#pinSettings').innerHTML = `
+      <form id="pinForm">
+        <label>Mevcut PIN <input id="pinCurrent" type="password" inputmode="numeric" maxlength="8" placeholder="Mevcut PIN" required></label>
+        <label>Yeni PIN <input id="pinNew" type="password" inputmode="numeric" maxlength="8" placeholder="Yeni PIN (4–8 hane)" required></label>
+        <div class="modal-actions" style="margin-top:.4rem">
+          <button type="button" class="btn" id="pinRemoveBtn" ${family?.pinRequired ? 'disabled title="Ailede PIN zorunluyken kaldırılamaz"' : ''}>PIN'i Kaldır</button>
+          <button type="submit" class="btn primary">PIN'i Değiştir</button>
+        </div>
+        ${family?.pinRequired ? '<p class="hint">Bu ailede PIN zorunlu olduğu için PIN kaldırılamaz; yalnızca değiştirilebilir.</p>' : ''}
+      </form>`;
+    $('#pinForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/me/pin', { method: 'POST', body: { currentPin: $('#pinCurrent').value, newPin: $('#pinNew').value } });
+        toast('PIN güncellendi.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+    const removeBtn = $('#pinRemoveBtn');
+    if (removeBtn && !removeBtn.disabled) {
+      removeBtn.addEventListener('click', async () => {
+        const cur = $('#pinCurrent').value;
+        if (!cur) { toast('Kaldırmak için mevcut PIN\'i girin.', 'error'); $('#pinCurrent').focus(); return; }
+        try {
+          await api('/api/me/pin', { method: 'POST', body: { currentPin: cur, newPin: null } });
+          toast('PIN kaldırıldı. Artık yalnızca isimle giriş yapacaksınız.');
+          await refetchState();
+        } catch (err) { toast(err.message, 'error'); }
+      });
+    }
+  } else {
+    $('#pinSettings').innerHTML = `
+      <p class="muted">${family?.pinRequired ? 'Henüz PIN belirlemediniz. Belirlerseniz giriş PIN ile yapılır.' : 'Şu an PIN yok; giriş yalnızca isimle yapılıyor. İsterseniz kendinize PIN koyabilirsiniz.'}</p>
+      <form id="pinForm">
+        <label>PIN belirle <input id="pinNew2" type="password" inputmode="numeric" maxlength="8" placeholder="4–8 hane" required></label>
+        <button type="submit" class="btn primary">PIN Belirle</button>
+      </form>`;
+    $('#pinForm').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await api('/api/me/pin', { method: 'POST', body: { newPin: $('#pinNew2').value } });
+        toast('PIN belirlendi.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  // Kurucu ayarları
+  $('#ownerSettingsCard').style.display = isOwner() ? '' : 'none';
+  $('#addMemberForm').style.display = isOwner() ? '' : 'none';
+  if (isOwner()) {
+    const days = state.settings?.boughtRetentionDays;
+    $('#ownerSettings').innerHTML = `
+      <div class="setting-row">
+        <div class="desc"><strong>PIN korumasını aç/kapat</strong><span class="muted small">Açıkken PIN'li üyelerden giriş PIN'i istenir; PIN'siz üyeler ilk girişte belirler.</span></div>
+        <label class="switch" aria-label="PIN koruması">
+          <input type="checkbox" id="pinToggle" ${family?.pinRequired ? 'checked' : ''}>
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="setting-row">
+        <div class="desc"><strong>Alınan ürünleri otomatik silme</strong><span class="muted small">Süre dolan alınan ürünler listeden silinir; fiyat özetleri kalır.</span></div>
+        <select id="retentionSelect" aria-label="Otomatik silme süresi">
+          <option value="" ${days === null ? 'selected' : ''}>Otomatik silme yok</option>
+          <option value="0" ${days === 0 ? 'selected' : ''}>Hemen (temizlikte)</option>
+          <option value="1" ${days === 1 ? 'selected' : ''}>1 gün sonra</option>
+          <option value="3" ${days === 3 ? 'selected' : ''}>3 gün sonra</option>
+          <option value="7" ${days === 7 ? 'selected' : ''}>7 gün sonra</option>
+          <option value="14" ${days === 14 ? 'selected' : ''}>14 gün sonra</option>
+          <option value="30" ${days === 30 ? 'selected' : ''}>30 gün sonra</option>
+        </select>
+      </div>
+      <div class="setting-row">
+        <div class="desc"><strong>Şimdi temizle</strong><span class="muted small">Tüm alınmış ürünleri beklemeden siler (fiyat özetleri korunur).</span></div>
+        <button type="button" class="btn small-btn" data-action="cleanup">Alınanları Şimdi Temizle</button>
+      </div>`;
+    $('#pinToggle').addEventListener('change', async (e) => {
+      try {
+        await api('/api/settings', { method: 'POST', body: { pinRequired: e.target.checked } });
+        toast(e.target.checked ? 'PIN koruması açıldı.' : 'PIN koruması kapatıldı.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); e.target.checked = !e.target.checked; }
+    });
+    $('#retentionSelect').addEventListener('change', async (e) => {
+      const v = e.target.value === '' ? null : Number(e.target.value);
+      try {
+        await api('/api/settings', { method: 'POST', body: { boughtRetentionDays: v } });
+        toast('Silme süresi güncellendi.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+    });
+  }
+
+  $('#membersList').innerHTML = state.members
+    .map((member) => `
+      <div class="member-row">
+        <span class="who">${avatarHTML(member)} ${esc(member.name)}
+          ${member.role === 'owner' ? '<span class="tag">Kurucu</span>' : ''}
+          ${member.id === state.currentMemberId ? '<span class="tag">siz</span>' : ''}
+          <span class="muted small">${member.hasPin ? 'PIN\'li' : 'PIN\'siz'}</span>
+        </span>
+        <span class="spacer"></span>
+        ${isOwner() && member.id !== state.currentMemberId ? `
+          <button type="button" class="btn small-btn" data-action="reset-member-pin" data-id="${esc(member.id)}">PIN Sıfırla</button>
+          <button type="button" class="btn small-btn" data-action="delete-member" data-id="${esc(member.id)}">Sil</button>` : ''}
+      </div>`)
+    .join('');
+}
+
+function renderAll() {
+  if (!state) return;
+  buildSelects();
+  renderHeader();
+  renderItems();
+  renderMarkets();
+  renderHistory();
+  renderSettings();
+}
+
+// ---------- Modallar: ürün ----------
+
+function unitOptions(selected) {
+  const units = ['', 'adet', 'tane', 'paket', 'kutu', 'koli', 'kg', 'g', 'litre', 'ml', 'şişe', 'kavanoz', 'demet'];
+  return units
+    .map((u) => `<option value="${esc(u)}" ${u === (selected || '') ? 'selected' : ''}>${u === '' ? '— seç —' : esc(u)}</option>`)
+    .join('');
+}
+
+function marketOptions(selectedId) {
+  const active = state.markets.filter((m) => m.active);
+  return (
+    `<option value="" ${!selectedId ? 'selected' : ''}>Genel</option>` +
+    active.map((m) => `<option value="${esc(m.id)}" ${m.id === selectedId ? 'selected' : ''}>${esc(m.name)}</option>`).join('')
+  );
+}
+
+function openItemModal(item = null) {
+  const isNew = !item;
+  openModal(`
+    ${modalHead(isNew ? 'Ürün Ekle' : 'Ürünü Düzenle')}
+    <form id="itemModalForm">
+      <label>Ürün adı <input id="imName" required maxlength="60" value="${esc(item?.name || '')}" placeholder="örn. Süt"></label>
+      <label>Miktar (serbest metin) <input id="imQtyText" maxlength="60" value="${esc(item?.quantityText || '')}" placeholder="örn. 2 adet"></label>
+      <div class="more-grid">
+        <label>Sayı <input id="imQtyValue" type="number" min="0" step="any" inputmode="decimal" value="${item?.quantityValue ?? ''}" placeholder="2"></label>
+        <label>Birim <select id="imUnit">${unitOptions(item?.quantityUnit)}</select></label>
+      </div>
+      <label>Market <select id="imMarket">${marketOptions(item?.marketId)}</select></label>
+      <label>Not <input id="imNote" maxlength="200" value="${esc(item?.note || '')}" placeholder="Not (opsiyonel)"></label>
+      <p class="hint">Miktar/birim girerseniz bu ürünün fiyatı marketler arasında birim fiyat olarak karşılaştırılır.</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal">Vazgeç</button>
+        <button type="submit" class="btn primary">${isNew ? 'Ekle' : 'Kaydet'}</button>
+      </div>
+    </form>`);
+  $('#itemModalForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = {
+      name: $('#imName').value.trim(),
+      quantityText: $('#imQtyText').value.trim(),
+      quantityValue: $('#imQtyValue').value === '' ? null : Number($('#imQtyValue').value),
+      quantityUnit: $('#imUnit').value || null,
+      marketId: $('#imMarket').value || null,
+      note: $('#imNote').value.trim(),
+    };
+    try {
+      if (isNew) await api('/api/items', { method: 'POST', body });
+      else await api(`/api/items/${encodeURIComponent(item.id)}`, { method: 'PATCH', body });
+      closeModal();
+      toast(isNew ? 'Ürün eklendi.' : 'Ürün güncellendi.');
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+  });
+}
+
+function pricePreviewText(item, cents) {
+  if (cents === null || !item.quantityValue) return '';
+  const unitPrice = Math.round(cents / Number(item.quantityValue));
+  return `Birim fiyat: ${fmtMoney(unitPrice)} / ${item.quantityUnit || ''}`;
+}
+
+function openBuyModal(item, mode = 'buy') {
+  modalItemId = item.id;
+  const isPriceMode = mode === 'price';
+  const market = marketById(item.marketId);
+  openModal(`
+    ${modalHead(isPriceMode ? 'Fiyatı Düzenle' : 'Alındı Olarak İşaretle')}
+    <p><strong>${esc(item.name)}</strong>${item.quantityText ? ` · ${esc(item.quantityText)}` : ''} · ${esc(market?.name || 'Genel')}</p>
+    <p class="muted small">
+      ${isPriceMode ? 'Fiyat bu ürünün market karşılaştırmasına da yazılır.' : 'İsterseniz fiyatı şimdi girin; boş geçerseniz sonra da ekleyebilirsiniz.'}
+    </p>
+    <form id="buyForm">
+      <label>Toplam fiyat (₺) <span class="small muted">(opsiyonel)</span>
+        <span class="price-input-wrap">
+          <input id="buyPrice" inputmode="decimal" placeholder="0,00" value="${isPriceMode && item.priceCents !== null && item.priceCents !== undefined ? esc((item.priceCents / 100).toFixed(2).replace('.', ',')) : ''}">
+          <span class="tl">₺</span>
+        </span>
+      </label>
+      <p class="hint" id="buyPreview">${item.quantityValue ? pricePreviewText(item, item.priceCents ?? null) : ''}</p>
+      <div class="modal-actions">
+        ${isPriceMode && item.priceCents !== null && item.priceCents !== undefined
+          ? '<button type="button" class="btn danger" data-action="clear-price">Fiyatı Kaldır</button>' : ''}
+        <button type="button" class="btn" data-action="close-modal">Vazgeç</button>
+        <button type="submit" class="btn primary">${isPriceMode ? 'Kaydet' : 'Aldım'}</button>
+      </div>
+    </form>`);
+  const priceInput = $('#buyPrice');
+  priceInput.addEventListener('input', () => {
+    try {
+      const preview = $('#buyPreview');
+      if (preview) preview.textContent = pricePreviewText(item, parsePriceInput(priceInput.value));
+    } catch { /* yazarken hata gösterme */ }
+  });
+  $('#buyForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    let cents;
+    try { cents = parsePriceInput(priceInput.value); } catch (err) { modalError(err.message); return; }
+    try {
+      if (isPriceMode) await api(`/api/items/${encodeURIComponent(item.id)}/price`, { method: 'POST', body: { priceCents: cents } });
+      else await api(`/api/items/${encodeURIComponent(item.id)}/buy`, { method: 'POST', body: { priceCents: cents } });
+      closeModal();
+      toast(isPriceMode ? 'Fiyat güncellendi.' : 'Alındı olarak işaretlendi.');
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+  });
+}
+
+function openDetailModal(item) {
+  const market = marketById(item.marketId);
+  const bought = item.status === 'bought';
+  const groups = comparisonGroups({ productName: item.name, unit: item.quantityValue || item.quantityUnit ? item.quantityUnit : undefined });
+  openModal(`
+    ${modalHead('Ürün Detayı')}
+    <p style="font-size:1.15rem;margin-bottom:.2rem"><strong>${esc(item.name)}</strong></p>
+    <div class="detail-grid">
+      <div><div class="k">Miktar</div><div class="v">${esc(item.quantityText || '—')}</div></div>
+      <div><div class="k">Market</div><div class="v">${esc(market?.name || 'Genel')}</div></div>
+      <div><div class="k">Ekleyen</div><div class="v">${esc(memberName(item.addedBy))} · ${esc(fmtDateTime(item.addedAt))}</div></div>
+      <div><div class="k">Durum</div><div class="v">${bought ? `${esc(memberName(item.boughtBy))} aldı · ${esc(fmtDateTime(item.boughtAt))}` : 'Bekliyor'}</div></div>
+      ${bought ? `<div><div class="k">Fiyat</div><div class="v">${item.priceCents !== null && item.priceCents !== undefined ? fmtMoney(item.priceCents) : 'Girilmedi'}</div></div>` : ''}
+    </div>
+    ${item.note ? `<p class="hint">Not: ${esc(item.note)}</p>` : ''}
+    <h3 style="margin-top:1rem">Market fiyatları</h3>
+    <p class="muted small">Bu ürünün kaydedilmiş son fiyatları:</p>
+    ${comparisonHTML(groups)}
+    <div class="modal-actions">
+      <button type="button" class="btn" data-action="close-modal">Kapat</button>
+      ${bought
+        ? `<button type="button" class="btn" data-action="price-item" data-id="${esc(item.id)}">Fiyatı Düzenle</button>
+           <button type="button" class="btn primary" data-action="undo-item" data-id="${esc(item.id)}">Geri Al</button>`
+        : `<button type="button" class="btn" data-action="edit-item" data-id="${esc(item.id)}">Düzenle</button>
+           <button type="button" class="btn primary" data-action="toggle-buy" data-id="${esc(item.id)}">Aldım</button>`}
+    </div>`);
+}
+
+function openMarketModal(market = null) {
+  openModal(`
+    ${modalHead(market ? 'Market Düzenle' : 'Market Ekle')}
+    <form id="marketModalForm">
+      <label>Market adı <input id="mmName" required maxlength="40" value="${esc(market?.name || '')}" placeholder="örn. Yerel Market"></label>
+      <label>Rengi <input id="mmColor" type="color" value="${esc(market?.color || '#0f766e')}"></label>
+      ${market ? `<label class="check-row"><input type="checkbox" id="mmActive" ${market.active ? 'checked' : ''}><span>Aktif <small>(pasif market yeni ürünlerde görünmez)</small></span></label>` : ''}
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal">Vazgeç</button>
+        <button type="submit" class="btn primary">${market ? 'Kaydet' : 'Ekle'}</button>
+      </div>
+    </form>`);
+  $('#marketModalForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const body = { name: $('#mmName').value.trim(), color: $('#mmColor').value };
+    if (market) body.active = $('#mmActive').checked;
+    try {
+      if (market) await api(`/api/markets/${encodeURIComponent(market.id)}`, { method: 'PATCH', body });
+      else await api('/api/markets', { method: 'POST', body });
+      closeModal();
+      toast('Market kaydedildi.');
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+  });
+}
+
+function openResetPinModal(member) {
+  openModal(`
+    ${modalHead(`${member.name} — PIN Sıfırla`)}
+    <form id="resetPinForm">
+      <label>Yeni PIN <input id="rpPin" type="password" inputmode="numeric" maxlength="8" placeholder="Boş bırakırsanız PIN kaldırılır"></label>
+      <p class="hint">Üye bir sonraki girişinde ${state.family?.pinRequired ? 'bu PIN ile girer (ya da ilk girişte kendine PIN belirler).' : 'PIN\'siz giriş yapabilir ya da kendine PIN koyabilir.'}</p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-action="close-modal">Vazgeç</button>
+        <button type="submit" class="btn primary">Kaydet</button>
+      </div>
+    </form>`);
+  $('#resetPinForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pin = $('#rpPin').value.trim();
+    try {
+      await api(`/api/members/${encodeURIComponent(member.id)}/reset-pin`, { method: 'POST', body: { pin: pin || null } });
+      closeModal();
+      toast('Üye PIN\'i güncellendi.');
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+  });
+}
+
+// ---------- Olaylar ----------
+
+function getItem(id) {
+  return state?.items.find((i) => i.id === id) || null;
+}
+
+async function handleAction(action, el) {
+  const id = el.dataset.id;
+
+  if (action === 'close-modal') { closeModal(); return; }
+
+  if (action === 'clear-price') {
+    const item = getItem(modalItemId);
+    if (!item) return;
+    try {
+      await api(`/api/items/${encodeURIComponent(item.id)}/price`, { method: 'POST', body: { priceCents: null } });
+      closeModal();
+      toast('Fiyat kaldırıldı.');
+      await refetchState();
+    } catch (err) { modalError(err.message); }
+    return;
+  }
+
+  if (!state) return;
+  const item = id ? getItem(id) : null;
+
+  switch (action) {
+    case 'open-item':
+      if (item) openDetailModal(item);
+      break;
+    case 'toggle-buy':
+      if (item) openBuyModal(item, 'buy');
+      break;
+    case 'price-item':
+      if (item) openBuyModal(item, 'price');
+      break;
+    case 'edit-item':
+      if (item) openItemModal(item);
+      break;
+    case 'undo-item': {
+      if (!item) break;
+      try {
+        await api(`/api/items/${encodeURIComponent(item.id)}/unbuy`, { method: 'POST', body: {} });
+        closeModal();
+        toast('Ürün bekliyor durumuna alındı.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'delete-item': {
+      if (!item) break;
+      const ok = await confirmModal({ title: 'Ürünü Sil', text: `"${item.name}" kalıcı olarak silinsin mi?`, confirmText: 'Sil', danger: true });
+      if (!ok) break;
+      try {
+        await api(`/api/items/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
+        toast('Ürün silindi.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'repeat-item': {
+      if (!item) break;
+      try {
+        await api('/api/items', {
+          method: 'POST',
+          body: {
+            name: item.name,
+            quantityText: item.quantityText || '',
+            quantityValue: item.quantityValue ?? null,
+            quantityUnit: item.quantityUnit || null,
+            marketId: item.marketId || null,
+            note: item.note || '',
+          },
+        });
+        toast(`"${item.name}" tekrar listeye eklendi.`);
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'open-market':
+      ui.marketId = id;
+      $('#marketFilter').value = id;
+      setView('list');
+      break;
+    case 'edit-market': {
+      const market = marketById(id);
+      if (market) openMarketModal(market);
+      break;
+    }
+    case 'copy-invite': {
+      const code = state.family?.inviteCode || '';
+      try {
+        await navigator.clipboard.writeText(code);
+        toast('Davet kodu kopyalandı.');
+      } catch {
+        toast(`Davet kodu: ${code}`);
+      }
+      break;
+    }
+    case 'cleanup': {
+      const boughtCount = state.items.filter((i) => i.status === 'bought').length;
+      if (!boughtCount) { toast('Temizlenecek alınmış ürün yok.'); break; }
+      const ok = await confirmModal({ title: 'Alınanları Temizle', text: `${boughtCount} alınmış ürün şimdi silinsin mi? Fiyat özetleri korunur.`, confirmText: 'Temizle', danger: true });
+      if (!ok) break;
+      try {
+        const res = await api('/api/cleanup', { method: 'POST', body: {} });
+        toast(`${res.removed} ürün temizlendi.`);
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    case 'reset-member-pin': {
+      const member = memberById(id);
+      if (member) openResetPinModal(member);
+      break;
+    }
+    case 'delete-member': {
+      const member = memberById(id);
+      if (!member) break;
+      const ok = await confirmModal({ title: 'Üyeyi Sil', text: `${member.name} aileden silinsin mi? Bu üyenin eklediği/alığı ürünlerdeki adı "Eski üye" olarak görünür.`, confirmText: 'Sil', danger: true });
+      if (!ok) break;
+      try {
+        await api(`/api/members/${encodeURIComponent(member.id)}`, { method: 'DELETE' });
+        toast('Üye silindi.');
+        await refetchState();
+      } catch (err) { toast(err.message, 'error'); }
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+// ---------- Başlatma & bağlantılar ----------
+
+function bindEvents() {
+  document.addEventListener('click', (e) => {
+    const actionEl = e.target.closest('[data-action]');
+    if (actionEl) {
+      handleAction(actionEl.dataset.action, actionEl);
+      return;
+    }
+    const memberPick = e.target.closest('[data-member-id]');
+    if (memberPick) {
+      loginCtx.selectedId = memberPick.dataset.memberId;
+      renderMemberGrid();
+      return;
+    }
+    const navBtn = e.target.closest('.nav-btn');
+    if (navBtn) setView(navBtn.dataset.view);
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && $('#modalRoot').innerHTML) closeModal();
+  });
+
+  // Giriş sekmeleri
+  $('#tabCreate').addEventListener('click', () => setAuthTab('create'));
+  $('#tabLogin').addEventListener('click', () => setAuthTab('login'));
+  $('#tabJoin').addEventListener('click', () => setAuthTab('join'));
+  $('#showJoinBtn').addEventListener('click', () => {
+    $('#joinCode').value = $('#inviteCode').value.trim();
+    setAuthTab('join');
+  });
+  $('#backToLoginBtn').addEventListener('click', () => setAuthTab('login'));
+
+  $('#createPinRequired').addEventListener('change', (e) => {
+    $('#createPin').disabled = !e.target.checked;
+    $('#createPin').required = e.target.checked;
+  });
+
+  $('#createForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pinRequired = $('#createPinRequired').checked;
+    try {
+      const data = await api('/api/setup', {
+        method: 'POST',
+        body: {
+          familyName: $('#createFamilyName').value.trim(),
+          name: $('#createOwnerName').value.trim(),
+          pinRequired,
+          pin: pinRequired ? $('#createPin').value.trim() : undefined,
+        },
+      });
+      serverInitialized = true;
+      onAuthSuccess(data);
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  $('#inviteForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const code = $('#inviteCode').value.trim();
+    try {
+      const data = await api(`/api/members?inviteCode=${encodeURIComponent(code)}`);
+      loginCtx.members = data.members;
+      loginCtx.familyName = data.familyName;
+      loginCtx.pinRequired = data.pinRequired;
+      loginCtx.selectedId = null;
+      $('#memberPickWrap').hidden = false;
+      renderMemberGrid();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  $('#loginForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    if (!loginCtx.selectedId) { toast('Önce isminizi seçin.', 'error'); return; }
+    const member = loginCtx.members.find((m) => m.id === loginCtx.selectedId);
+    const body = { memberId: loginCtx.selectedId };
+    if (loginCtx.pinRequired && member && !member.hasPin) body.setPin = $('#loginSetPin').value.trim();
+    else if (loginCtx.pinRequired) body.pin = $('#loginPin').value.trim();
+    try {
+      const data = await api('/api/login', { method: 'POST', body });
+      onAuthSuccess(data);
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  $('#joinForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      const data = await api('/api/join', {
+        method: 'POST',
+        body: {
+          inviteCode: $('#joinCode').value.trim(),
+          name: $('#joinName').value.trim(),
+          color: $('#joinColor').value,
+          pin: $('#joinPin').value.trim() || undefined,
+        },
+      });
+      onAuthSuccess(data);
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  $('#logoutBtn').addEventListener('click', async () => {
+    try { await api('/api/logout', { method: 'POST', body: {} }); } catch { /* yoksay */ }
+    showLoggedOut();
+    toast('Çıkış yapıldı.');
+  });
+
+  // Hızlı ekleme
+  $('#addItemForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const name = $('#newItemName').value.trim();
+    if (!name) return;
+    const existing = state?.items.find((i) => i.status === 'active' && trLower(i.name) === trLower(name));
+    if (existing) {
+      const ok = await confirmModal({
+        title: 'Zaten Listede Var',
+        text: `"${existing.name}" zaten bekleyenlerde var. Yine de yeni bir kayıt olarak eklensin mi?`,
+        confirmText: 'Yine de Ekle',
+      });
+      if (!ok) return;
+    }
+    try {
+      await api('/api/items', {
+        method: 'POST',
+        body: {
+          name,
+          quantityText: $('#newItemQty').value.trim(),
+          quantityValue: $('#newItemQtyValue').value === '' ? null : Number($('#newItemQtyValue').value),
+          quantityUnit: $('#newItemUnit').value || null,
+          marketId: $('#newItemMarket').value || null,
+          note: $('#newItemNote').value.trim(),
+        },
+      });
+      e.target.reset();
+      buildSelects();
+      toast('Ürün eklendi.');
+      await refetchState();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  // Filtreler
+  $$('.chip[data-filter]').forEach((chip) => {
+    chip.addEventListener('click', () => {
+      ui.filter = chip.dataset.filter;
+      renderItems();
+    });
+  });
+  $('#marketFilter').addEventListener('change', (e) => {
+    ui.marketId = e.target.value;
+    renderItems();
+  });
+  $('#searchInput').addEventListener('input', (e) => {
+    ui.query = trLower(e.target.value);
+    renderItems();
+  });
+  $('#clearMarketFilter').addEventListener('click', () => {
+    ui.marketId = 'all';
+    $('#marketFilter').value = 'all';
+    renderItems();
+  });
+  $('#priceSearch').addEventListener('input', (e) => {
+    ui.priceQuery = e.target.value.trim();
+    renderPriceComparisons();
+  });
+
+  // Market ekleme
+  $('#addMarketForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/markets', {
+        method: 'POST',
+        body: { name: $('#newMarketName').value.trim(), color: $('#newMarketColor').value },
+      });
+      e.target.reset();
+      $('#newMarketColor').value = '#0f766e';
+      toast('Market eklendi.');
+      await refetchState();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  // Profil
+  $('#profileForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const m = me();
+    if (!m) return;
+    try {
+      await api(`/api/members/${encodeURIComponent(m.id)}`, {
+        method: 'PATCH',
+        body: { name: $('#profileName').value.trim(), color: $('#profileColor').value },
+      });
+      toast('Profil güncellendi.');
+      await refetchState();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
+  // Üye ekleme (kurucu)
+  $('#addMemberForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/members', {
+        method: 'POST',
+        body: {
+          name: $('#newMemberName').value.trim(),
+          color: $('#newMemberColor').value,
+          pin: $('#newMemberPin').value.trim() || undefined,
+        },
+      });
+      e.target.reset();
+      $('#newMemberColor').value = '#d97706';
+      toast('Üye eklendi.');
+      await refetchState();
+    } catch (err) { toast(err.message, 'error'); }
+  });
+}
+
+async function bootstrap() {
+  bindEvents();
+  try {
+    const health = await api('/api/health');
+    serverInitialized = Boolean(health.initialized);
+  } catch { /* çevrimdışıysa giriş ekranı açılır */ }
+
+  if (serverInitialized) {
+    try {
+      const data = await api('/api/state');
+      enterApp(data);
+      return;
+    } catch { /* oturum yok, giriş ekranı */ }
+  }
+  showAuth();
+}
+
+document.addEventListener('DOMContentLoaded', bootstrap);
+
+// PWA: service worker kaydı
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => { /* yoksay */ });
+  });
+}

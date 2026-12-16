@@ -1,0 +1,318 @@
+'use strict';
+
+process.env.DATA_FILE = require('node:path').join(
+  require('node:os').tmpdir(),
+  `alisveris-unit-${process.pid}.json`,
+);
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawn } = require('node:child_process');
+
+const {
+  freshState,
+  purgeExpired,
+  recordPrice,
+  removePriceEntry,
+  priceKeyFor,
+  hashPin,
+  verifyPin,
+} = require('../server.js');
+
+// ---------- Birim testler ----------
+
+test('PIN hash doğrulanır, yanlış PIN reddedilir', () => {
+  const hash = hashPin('1234');
+  assert.equal(verifyPin('1234', hash), true);
+  assert.equal(verifyPin('9999', hash), false);
+  assert.equal(verifyPin('1234', null), false);
+});
+
+test('purgeExpired yalnızca süresi dolan alınmış ürünleri siler', () => {
+  const s = freshState();
+  s.family = { name: 'Test', inviteCode: 'ev-1', pinRequired: false };
+  s.settings = { boughtRetentionDays: 7 };
+  const tenDaysAgo = new Date(Date.now() - 10 * 86400000).toISOString();
+  const yesterday = new Date(Date.now() - 86400000).toISOString();
+  s.items = [
+    { id: 'old-bought', status: 'bought', boughtAt: tenDaysAgo },
+    { id: 'recent-bought', status: 'bought', boughtAt: yesterday },
+    { id: 'old-active', status: 'active', boughtAt: null },
+  ];
+  const removed = purgeExpired(s, new Date(), false);
+  assert.equal(removed, 1);
+  assert.deepEqual(s.items.map((i) => i.id), ['recent-bought', 'old-active']);
+});
+
+test('purgeExpired: retention null ise silmez, force hepsini siler', () => {
+  const s = freshState();
+  s.family = { name: 'Test', inviteCode: 'ev-1', pinRequired: false };
+  s.settings = { boughtRetentionDays: null };
+  s.items = [{ id: 'b1', status: 'bought', boughtAt: new Date(Date.now() - 365 * 86400000).toISOString() }];
+  assert.equal(purgeExpired(s, new Date(), false), 0);
+  assert.equal(purgeExpired(s, new Date(), true), 1);
+  assert.equal(s.items.length, 0);
+});
+
+test('fiyat kaydı: birim fiyat hesaplanır, geri alınca kayıt silinir', () => {
+  const s = freshState();
+  s.markets = [{ id: 'mk-bim', name: 'BİM' }];
+  const item = {
+    id: 'i1',
+    name: 'Süt',
+    marketId: 'mk-bim',
+    quantityValue: 2,
+    quantityUnit: 'litre',
+    priceCents: 8590,
+    boughtBy: 'm1',
+    boughtAt: new Date().toISOString(),
+  };
+  recordPrice(s, item);
+  const key = priceKeyFor('Süt', 'mk-bim', 'litre');
+  assert.equal(key, 'süt|mk-bim|litre');
+  const rec = s.prices[key];
+  assert.ok(rec);
+  assert.equal(rec.entries.length, 1);
+  assert.equal(rec.entries[0].unitPriceCents, 4295); // 8590 / 2
+  // Aynı ürün tekrar fiyatlanırsa tek giriş kalır (güncelleme)
+  item.priceCents = 7990;
+  recordPrice(s, item);
+  assert.equal(s.prices[key].entries.length, 1);
+  assert.equal(s.prices[key].entries[0].totalCents, 7990);
+  removePriceEntry(s, 'i1');
+  assert.equal(Object.keys(s.prices).length, 0);
+});
+
+// ---------- Entegrasyon testleri (gerçek sunucu) ----------
+
+function waitForHealth(port, tries = 60) {
+  return new Promise((resolve, reject) => {
+    const attempt = (n) => {
+      fetch(`http://127.0.0.1:${port}/api/health`)
+        .then((r) => (r.ok ? resolve() : Promise.reject(new Error(`status ${r.status}`))))
+        .catch((err) => {
+          if (n <= 0) return reject(err);
+          setTimeout(() => attempt(n - 1), 100);
+        });
+    };
+    attempt(tries);
+  });
+}
+
+// node --test her dosyayı ayrı süreçte koşar; sunucuyu bu dosyada bir kez ayağa kaldıralım.
+let serverProc;
+let base;
+let ownerCookie;
+let memberCookie; // Baba
+let inviteCode;
+let bimId;
+let migrosId;
+let milkBimId;
+let milkMigrosId;
+let babaId;
+let anneId;
+
+async function req(pathname, { method = 'GET', body, cookie } = {}) {
+  const res = await fetch(`${base}${pathname}`, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  let json = null;
+  try { json = await res.json(); } catch { /* boş */ }
+  const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+  const pair = setCookies.length ? setCookies[0].split(';')[0] : null;
+  return { status: res.status, json, cookie: pair };
+}
+
+test.before(async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alisveris-test-'));
+  const dataFile = path.join(tmpDir, 'data.json');
+  serverProc = spawn(process.execPath, [path.join(__dirname, '..', 'server.js')], {
+    env: { ...process.env, PORT: '0', HOST: '127.0.0.1', DATA_FILE: dataFile },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  base = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Sunucu başlangıç çıktısı zaman aşımı')), 10000);
+    serverProc.stdout.on('data', (chunk) => {
+      const m = String(chunk).match(/http:\/\/localhost:(\d+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve(`http://127.0.0.1:${m[1]}`);
+      }
+    });
+    serverProc.on('error', reject);
+  });
+  await waitForHealth(Number(new URL(base).port));
+});
+
+test.after(() => {
+  if (serverProc) serverProc.kill();
+});
+
+test('statik sayfa ve API sağlık kontrolü', async () => {
+  const page = await fetch(`${base}/`);
+  assert.equal(page.status, 200);
+  const html = await page.text();
+  assert.match(html, /Aile Alışveriş Listesi/);
+  const css = await fetch(`${base}/styles.css`);
+  assert.equal(css.status, 200);
+  const noAuth = await req('/api/state');
+  assert.equal(noAuth.status, 401);
+});
+
+test('aile kurulumu (PIN kapalı) + varsayılan marketler + davet kodu', async () => {
+  const setup = await req('/api/setup', {
+    method: 'POST',
+    body: { familyName: 'Test Ailesi', name: 'Anne', pinRequired: false },
+  });
+  assert.equal(setup.status, 201, JSON.stringify(setup.json));
+  assert.ok(setup.cookie, 'oturum çerezi dönmeli');
+  ownerCookie = setup.cookie;
+  anneId = setup.json.member.id;
+  inviteCode = setup.json.state.family.inviteCode;
+  assert.match(inviteCode, /^\S+-\d{4}$/);
+  assert.equal(setup.json.state.family.pinRequired, false);
+  assert.ok(setup.json.state.markets.length >= 6, 'varsayılan marketler gelmeli');
+});
+
+test('davet koduyla ikinci üye katılır, yanlış kod reddedilir', async () => {
+  const bad = await req('/api/join', { method: 'POST', body: { inviteCode: 'yanlis-0000', name: 'Baba' } });
+  assert.equal(bad.status, 401);
+
+  const joined = await req('/api/join', { method: 'POST', body: { inviteCode: inviteCode, name: 'Baba' } });
+  assert.equal(joined.status, 201, JSON.stringify(joined.json));
+  memberCookie = joined.cookie;
+  babaId = joined.json.member.id;
+
+  const dup = await req('/api/join', { method: 'POST', body: { inviteCode: inviteCode, name: 'baba' } });
+  assert.equal(dup.status, 409);
+});
+
+test('market + ürün ekleme, iki markette aynı ürün, fiyatlı alma ve karşılaştırma kaydı', async () => {
+  const marketRes = await req('/api/markets', { method: 'POST', cookie: memberCookie, body: { name: 'Yerel Market' } });
+  assert.equal(marketRes.status, 201);
+
+  const st = await req('/api/state', { cookie: memberCookie });
+  bimId = st.json.markets.find((m) => m.name === 'BİM').id;
+  migrosId = st.json.markets.find((m) => m.name === 'Migros').id;
+
+  const addBim = await req('/api/items', {
+    method: 'POST', cookie: ownerCookie,
+    body: { name: 'Süt', quantityText: '2 litre', quantityValue: 2, quantityUnit: 'litre', marketId: bimId },
+  });
+  assert.equal(addBim.status, 201, JSON.stringify(addBim.json));
+  milkBimId = addBim.json.item.id;
+  assert.equal(addBim.json.item.addedBy, anneId);
+
+  const addMig = await req('/api/items', {
+    method: 'POST', cookie: memberCookie,
+    body: { name: 'Süt', quantityText: '2 litre', quantityValue: 2, quantityUnit: 'litre', marketId: migrosId },
+  });
+  milkMigrosId = addMig.json.item.id;
+
+  // Geçersiz fiyat (tam sayı değil) reddedilmeli
+  const badPrice = await req(`/api/items/${milkBimId}/buy`, { method: 'POST', cookie: ownerCookie, body: { priceCents: 42.9 } });
+  assert.equal(badPrice.status, 400);
+
+  const buyBim = await req(`/api/items/${milkBimId}/buy`, { method: 'POST', cookie: ownerCookie, body: { priceCents: 8590 } });
+  assert.equal(buyBim.status, 200);
+  assert.equal(buyBim.json.item.boughtBy, anneId);
+
+  const buyMig = await req(`/api/items/${milkMigrosId}/buy`, { method: 'POST', cookie: memberCookie, body: { priceCents: 9190 } });
+  assert.equal(buyMig.status, 200);
+
+  const after = await req('/api/state', { cookie: ownerCookie });
+  const sütRecords = after.json.prices.filter((p) => p.productKey === 'süt');
+  assert.equal(sütRecords.length, 2, 'iki market için fiyat kaydı olmalı');
+  const totals = sütRecords.map((r) => r.entries[r.entries.length - 1].totalCents).sort((a, b) => a - b);
+  assert.deepEqual(totals, [8590, 9190]);
+});
+
+test('geri alma fiyat kaydını da siler; tekrar alım yeniden kaydeder', async () => {
+  const unbuy = await req(`/api/items/${milkMigrosId}/unbuy`, { method: 'POST', cookie: memberCookie, body: {} });
+  assert.equal(unbuy.status, 200);
+  assert.equal(unbuy.json.item.status, 'active');
+
+  let st = await req('/api/state', { cookie: ownerCookie });
+  assert.equal(st.json.prices.filter((p) => p.productKey === 'süt').length, 1);
+
+  const rebuy = await req(`/api/items/${milkMigrosId}/buy`, { method: 'POST', cookie: memberCookie, body: { priceCents: 8990 } });
+  assert.equal(rebuy.status, 200);
+  st = await req('/api/state', { cookie: ownerCookie });
+  assert.equal(st.json.prices.filter((p) => p.productKey === 'süt').length, 2);
+});
+
+test('PIN koruması açılınca PIN zorunluluğu uygulanır', async () => {
+  const toggle = await req('/api/settings', { method: 'POST', cookie: ownerCookie, body: { pinRequired: true } });
+  assert.equal(toggle.status, 200);
+  assert.equal(toggle.json.state.family.pinRequired, true);
+
+  // Üye olmayan yetkisiz ayar değişikliği denemesi (Baba owner değil)
+  const forbidden = await req('/api/settings', { method: 'POST', cookie: memberCookie, body: { pinRequired: false } });
+  assert.equal(forbidden.status, 403);
+
+  // Baba'nın PIN'i yok: PIN'siz giriş reddedilmeli
+  const noPin = await req('/api/login', { method: 'POST', body: { memberId: babaId } });
+  assert.equal(noPin.status, 401);
+
+  // İlk girişte PIN belirlenir
+  const setPin = await req('/api/login', { method: 'POST', body: { memberId: babaId, setPin: '1234' } });
+  assert.equal(setPin.status, 200, JSON.stringify(setPin.json));
+  memberCookie = setPin.cookie;
+
+  // Yanlış PIN reddedilir, doğru PIN kabul edilir
+  const wrong = await req('/api/login', { method: 'POST', body: { memberId: babaId, pin: '9999' } });
+  assert.equal(wrong.status, 401);
+  const right = await req('/api/login', { method: 'POST', body: { memberId: babaId, pin: '1234' } });
+  assert.equal(right.status, 200);
+});
+
+test('canlı senkron (SSE) hazır ve değişim bildirimi gönderir', async () => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8000);
+  try {
+    const res = await fetch(`${base}/api/events`, { headers: { Cookie: ownerCookie }, signal: controller.signal });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    const readUntil = async (needle) => {
+      const deadline = Date.now() + 5000;
+      while (!buffer.includes(needle)) {
+        if (Date.now() > deadline) throw new Error(`SSE zaman aşımı; beklenen: ${needle}, gelen: ${buffer}`);
+        const { value, done } = await reader.read();
+        if (done) throw new Error('SSE bağlantısı kapandı');
+        buffer += decoder.decode(value, { stream: true });
+      }
+    };
+    await readUntil('ready');
+
+    const added = await req('/api/items', {
+      method: 'POST', cookie: memberCookie,
+      body: { name: 'Ekmek', quantityText: '1 adet', marketId: bimId },
+    });
+    assert.equal(added.status, 201);
+    await readUntil('change');
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+});
+
+test('elle temizlik alınanları siler ama fiyat özetlerini korur', async () => {
+  const cleanup = await req('/api/cleanup', { method: 'POST', cookie: ownerCookie, body: {} });
+  assert.equal(cleanup.status, 200);
+  assert.ok(cleanup.json.removed >= 2);
+  const st = await req('/api/state', { cookie: ownerCookie });
+  assert.equal(st.json.items.filter((i) => i.status === 'bought').length, 0);
+  assert.ok(st.json.prices.filter((p) => p.productKey === 'süt').length >= 2, 'fiyat özetleri korunmalı');
+  // Bekleyen ürün (Ekmek) temizlikten etkilenmez
+  assert.ok(st.json.items.some((i) => i.name === 'Ekmek' && i.status === 'active'));
+});
