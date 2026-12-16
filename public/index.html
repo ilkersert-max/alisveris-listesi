@@ -101,6 +101,7 @@
 
   <!-- ============ UYGULAMA ============ -->
   <div id="appView" hidden>
+   <div class="shell-side">
     <header class="app-header">
       <div class="brand">
         <span class="brand-icon small" aria-hidden="true">
@@ -135,6 +136,7 @@
         <span>Ayarlar</span>
       </button>
     </nav>
+   </div><!-- /.shell-side -->
 
     <main class="container">
 
@@ -147,6 +149,18 @@
           </div>
           <button type="button" class="btn small-btn" id="clearMarketFilter" hidden>Genel listeye dön</button>
         </div>
+
+        <section class="frequent-card" aria-label="Sık alınanlar">
+          <div class="frequent-head">
+            <h3>Sık Alınanlar</h3>
+            <span class="frequent-count" id="frequentCount"></span>
+          </div>
+          <div id="frequentChips" class="frequent-chips"></div>
+          <p id="frequentEmpty" class="muted small" hidden>
+            Henüz sık alınan yok. Ürün eklerken <strong>"sık alınanlara da ekle"</strong>yi işaretleyin ya da ürün detayından <strong>"Sık'a Ekle"</strong>ye basın.
+          </p>
+          <p class="muted small freq-note">Çipe dokununca ürün listeye eklenir; × ile sık alınanlardan çıkarılır.</p>
+        </section>
 
         <form id="addItemForm" class="card quick-add">
           <div class="quick-add-row">
@@ -175,17 +189,6 @@
           </details>
         </form>
 
-        <section class="card frequent-card" aria-label="Sık alınanlar">
-          <div class="frequent-head">
-            <h3>Sık Alınanlar</h3>
-            <span class="muted small" id="frequentCount"></span>
-          </div>
-          <div id="frequentChips" class="frequent-chips"></div>
-          <p id="frequentEmpty" class="muted small" hidden>
-            Henüz sık alınan yok. Ürün eklerken <strong>"sık alınanlara da ekle"</strong>yi işaretleyin ya da ürün detayından <strong>"Sık'a Ekle"</strong>ye basın.
-          </p>
-          <p class="muted small" style="margin-top:.5rem">Çipi dokunduğunuzda ürün listeye eklenir; × ile sık alınanlardan çıkarılır.</p>
-        </section>
 
         <div class="filters card">
           <input id="searchInput" type="search" placeholder="Listede ara…" aria-label="Listede ara">
