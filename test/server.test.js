@@ -25,6 +25,9 @@ const {
   reverseMonthlyBuy,
   adjustMonthlyPrice,
   monthKeyOf,
+  initializeState,
+  saveState,
+  flushPersistence,
 } = require('../server.js');
 
 // ---------- Birim testler ----------
@@ -128,6 +131,56 @@ test('aylık kayıt: alım işlenir, fiyat düzeltme/geri alma düzeltir, boşal
   reverseMonthlyBuy(s, item);
   assert.deepEqual(s.monthly, {});
   assert.equal(monthKeyOf('bozuk'), null);
+});
+
+test('Redis kalıcılığı: açılışta Redis’ten yükler, kayıt SET ile gider', async () => {
+  const originalFetch = global.fetch;
+  const prevUrl = process.env.UPSTASH_REDIS_REST_URL;
+  const prevToken = process.env.UPSTASH_REDIS_REST_TOKEN;
+  const calls = [];
+
+  const base = freshState();
+  base.family = { name: 'Redis Test', inviteCode: 'ev-9999', pinRequired: false, activeListId: 'l1', createdAt: '2026-01-01T00:00:00.000Z' };
+  base.lists = [{ id: 'l1', name: 'Haftalık Alışveriş', createdBy: null, createdAt: '2026-01-01T00:00:00.000Z', sort: 0 }];
+  base.members = [{ id: 'm1', name: 'Anne', color: '#0f766e', pinHash: null, role: 'owner', createdAt: '2026-01-01T00:00:00.000Z' }];
+  const rawState = JSON.stringify(base);
+  const rawFreq = JSON.stringify({
+    version: 1,
+    items: [{ id: 'f1', name: 'Ekmek', quantityText: '1 adet', quantityValue: 1, quantityUnit: 'adet', marketId: null, note: '', useCount: 0, lastUsedAt: null, createdBy: null, createdAt: '2026-01-01T00:00:00.000Z', sort: 0 }],
+  });
+
+  process.env.UPSTASH_REDIS_REST_URL = 'https://mock.upstash.test';
+  process.env.UPSTASH_REDIS_REST_TOKEN = 'test-token';
+  global.fetch = async (url, opts = {}) => {
+    const u = String(url);
+    calls.push({ url: u, opts });
+    if (u.includes('/get/')) {
+      const result = u.includes('alisveris%3Astate') ? rawState : rawFreq;
+      return { ok: true, json: async () => ({ result }) };
+    }
+    return { ok: true, json: async () => ({ result: 'OK' }) };
+  };
+
+  try {
+    const loaded = await initializeState();
+    assert.equal(loaded.state.family.name, 'Redis Test');
+    assert.equal(loaded.frequentState.items[0].name, 'Ekmek');
+
+    saveState();
+    await flushPersistence();
+    const setCall = calls.find((c) => c.opts.method === 'POST');
+    assert.ok(setCall, 'SET çağrısı olmalı');
+    const payload = JSON.parse(setCall.opts.body);
+    assert.equal(payload[0], 'SET');
+    assert.equal(payload[1], 'alisveris:state');
+    assert.equal(JSON.parse(payload[2]).family.name, 'Redis Test');
+  } finally {
+    global.fetch = originalFetch;
+    if (prevUrl === undefined) delete process.env.UPSTASH_REDIS_REST_URL;
+    else process.env.UPSTASH_REDIS_REST_URL = prevUrl;
+    if (prevToken === undefined) delete process.env.UPSTASH_REDIS_REST_TOKEN;
+    else process.env.UPSTASH_REDIS_REST_TOKEN = prevToken;
+  }
 });
 
 // ---------- Entegrasyon testleri (gerçek sunucu) ----------

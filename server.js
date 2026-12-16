@@ -116,7 +116,7 @@ function loadState() {
   return freshState();
 }
 
-let state = loadState();
+let state = freshState();
 
 function saveJsonFile(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -128,7 +128,41 @@ function saveJsonFile(file, data) {
   fs.renameSync(tmp, file);
 }
 
+function redisConfig() {
+  return {
+    url: String(process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, ''),
+    token: String(process.env.UPSTASH_REDIS_REST_TOKEN || ''),
+  };
+}
+
+let persistChain = Promise.resolve();
+function flushPersistence() {
+  return persistChain;
+}
+
+function persistToRedis(key, data) {
+  const { url, token } = redisConfig();
+  const value = JSON.stringify(data); // anlık görüntü yazma anında alınır
+  persistChain = persistChain
+    .catch(() => {})
+    .then(async () => {
+      const res = await fetch(url + '/', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify(['SET', key, value]),
+      });
+      if (!res.ok) throw new Error(`Redis SET ${key} ${res.status}`);
+    })
+    .catch((err) => console.error('Redis kayıt hatası:', err.message));
+  return persistChain;
+}
+
 function saveState() {
+  const { url, token } = redisConfig();
+  if (url && token) {
+    void persistToRedis('alisveris:state', state);
+    return;
+  }
   saveJsonFile(DATA_FILE, state);
 }
 
@@ -164,10 +198,53 @@ function loadFrequent() {
   return { version: 1, items: seedFrequentItems() };
 }
 
-let frequentState = loadFrequent();
+let frequentState = { version: 1, items: seedFrequentItems() };
 
 function saveFrequentState() {
+  const { url, token } = redisConfig();
+  if (url && token) {
+    void persistToRedis('alisveris:frequent', frequentState);
+    return;
+  }
   saveJsonFile(FREQUENT_FILE, frequentState);
+}
+
+async function redisGet(key) {
+  const { url, token } = redisConfig();
+  const res = await fetch(`${url}/get/${encodeURIComponent(key)}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!res.ok) throw new Error(`Redis GET ${key} ${res.status}`);
+  const json = await res.json();
+  return json.result || null;
+}
+
+/** Açılışta veriyi yükler: UPSTASH_* tanımlıysa Redis'ten, değilse JSON dosyalarından. */
+async function initializeState() {
+  const { url, token } = redisConfig();
+  if (url && token) {
+    try {
+      const [rawState, rawFrequent] = await Promise.all([
+        redisGet('alisveris:state'),
+        redisGet('alisveris:frequent'),
+      ]);
+      const parsedState = rawState ? JSON.parse(rawState) : null;
+      const parsedFrequent = rawFrequent ? JSON.parse(rawFrequent) : null;
+      state = parsedState ? normalizeLoaded(parsedState) : loadState();
+      frequentState =
+        parsedFrequent && Array.isArray(parsedFrequent.items)
+          ? { version: 1, items: parsedFrequent.items }
+          : loadFrequent();
+      if (!rawState) saveState();
+      if (!rawFrequent) saveFrequentState();
+      return { state, frequentState };
+    } catch (err) {
+      console.error('Redis yüklenemedi, dosya verisine düşülüyor:', err.message);
+    }
+  }
+  state = loadState();
+  frequentState = loadFrequent();
+  return { state, frequentState };
 }
 
 function sortFrequent(items) {
@@ -1292,23 +1369,32 @@ const server = http.createServer(async (req, res) => {
 });
 
 if (require.main === module) {
-  if (!fs.existsSync(FREQUENT_FILE)) {
-    try { saveFrequentState(); } catch { /* yazılamazsa ilk değişiklikte yazılır */ }
-  }
-  maybePurgeAndBroadcast();
-  const hourly = setInterval(maybePurgeAndBroadcast, 3600 * 1000);
-  hourly.unref?.();
-  server.listen(PORT, HOST, () => {
-    console.log(`Aile Alışveriş Listesi çalışıyor: http://localhost:${server.address().port}`);
-    console.log(`Veri dosyası: ${DATA_FILE}`);
-  });
-  const shutdown = () => {
-    for (const res of sseClients) { try { res.end(); } catch { /* yoksay */ } }
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 2000).unref?.();
-  };
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
+  initializeState()
+    .then(() => {
+      const { url, token } = redisConfig();
+      if (!(url && token) && !fs.existsSync(FREQUENT_FILE)) {
+        try { saveFrequentState(); } catch { /* yazılamazsa ilk değişiklikte yazılır */ }
+      }
+      maybePurgeAndBroadcast();
+      const hourly = setInterval(maybePurgeAndBroadcast, 3600 * 1000);
+      hourly.unref?.();
+      server.listen(PORT, HOST, () => {
+        console.log(`Aile Alışveriş Listesi çalışıyor: http://localhost:${server.address().port}`);
+        console.log(redisConfig().url ? 'Veri deposu: Upstash Redis' : `Veri dosyası: ${DATA_FILE}`);
+      });
+      const shutdown = async () => {
+        for (const res of sseClients) { try { res.end(); } catch { /* yoksay */ } }
+        try { await Promise.race([persistChain, new Promise((r) => setTimeout(r, 3000))]); } catch { /* yoksay */ }
+        server.close(() => process.exit(0));
+        setTimeout(() => process.exit(0), 2000).unref?.();
+      };
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+    })
+    .catch((err) => {
+      console.error('Başlangıç hatası:', err);
+      process.exit(1);
+    });
 }
 
 module.exports = {
@@ -1324,4 +1410,8 @@ module.exports = {
   hashPin,
   verifyPin,
   sortFrequent,
+  initializeState,
+  saveState,
+  saveFrequentState,
+  flushPersistence,
 };

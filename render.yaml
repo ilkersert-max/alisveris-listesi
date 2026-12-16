@@ -1,0 +1,18 @@
+# Render Blueprint — 7/24 çalışan ücretsiz kurulum (bilgisayarınız kapanınca da çalışır)
+# Kullanım: render.com'da GitHub ile giriş yapın → New → Blueprint → bu depoyu seçin.
+# Tek seferlik: Upstash Redis (ücretsiz) oluşturup aşağıdaki iki değeri env olarak girin.
+services:
+  - type: web
+    name: alisveris-listesi
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false

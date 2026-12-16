@@ -28,6 +28,16 @@ Sonra tarayıcıda `http://localhost:3000` adresini açın:
 
 Veriler ilk çalışmada `data.json` olarak oluşur. Bir önceki sürüm otomatik olarak `data.json.bak` dosyasında tutulur.
 
+## Bulutta 7/24 çalıştırma (bilgisayar kapalıyken de)
+
+Ev bilgisayarınız sürekli açık kalmayacaksa uygulamayı ücretsiz bulut katmanına taşıyın:
+
+1. **Upstash Redis (ücretsiz, kalıcı veri):** [upstash.com](https://upstash.com)'a GitHub hesabınızla girin → **Create Database** → veritabanı sayfasındaki **REST API** bölümünden `UPSTASH_REDIS_REST_URL` ve `UPSTASH_REDIS_REST_TOKEN` değerlerini kopyalayın. Tanımlıysa uygulama verilerini (aile, listeler, sık alınanlar, abonelikler) dosyalar yerine bu Redis'e saklar; tanım yoksa mevcut `data.json` davranışı aynen sürer.
+2. **Render (ücretsiz web servisi):** [render.com](https://render.com)'a GitHub hesabınızla girin → **New → Web Service** → bu depoyu seçin. Ayarlar: Build `npm ci --omit=dev`, Start `node server.js` (depoldaki `render.yaml` blueprint'i de aynı ayarları otomatik uygular). Environment bölümüne yukarıdaki iki Upstash değerini ekleyin.
+3. Servis `https://alisveris-listesi.onrender.com` gibi bir adres verir; aile bu adresten (push bildirimleri dahil) kullanır. Ücretsiz katman bir süre kullanılmazsa uyur; ilk istekte uyanması ~1 dakika sürebilir.
+
+> Gizlilik: Redis anahtarları ve aile verisi repoda değildir (env değişkenleri yalnızca bulut panelinde durur). `.env` dosyasını asla commitlemeyin.
+
 ## Docker ile çalıştırma
 
 ```bash
